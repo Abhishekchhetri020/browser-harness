@@ -428,6 +428,7 @@ def test_skills_banner_returns_one_liner(tmp_path, monkeypatch):
     from browser_harness import _policy
     monkeypatch.setattr(_policy, "_cached", None)
     monkeypatch.setattr(_policy, "_cached_path", None)
+    monkeypatch.setattr(_policy, "_cached_mtime", None)  # v0.5.5: parity with test_policy.py
     # Reset banner cache too
     _skills._SKILL_BANNER_CACHE.update(checked_today=False, summary=None, ts=0)
     line = _skills.skills_banner()

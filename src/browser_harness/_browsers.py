@@ -143,14 +143,12 @@ def detect_browsers():
 # Long-lived agent processes that spawn many browsers would otherwise leak
 # user-data-dirs and orphan Chrome PIDs.
 #
-# v0.5.3 (Hermes T6 audit): we now keep the Popen objects, not just PIDs.
-# Without them, kill_browser() could only fire signals — it couldn't reap the
-# child via wait(), and couldn't reliably confirm the process had terminated.
-# _OWNED_PIDS is preserved as a public list (some tests reference it) but
-# _OWNED_PROCS is the source of truth.
+# v0.5.5 (post-Hermes-T6 cleanup): _OWNED_PROCS is the single source of truth.
+# v0.5.3 had a parallel _OWNED_PIDS list "for back-compat" that turned out to
+# be a footgun — production code mirroring the test pattern of appending PIDs
+# without Popens fell silently into the signal-based force path. Removed.
 _TEMP_PROFILES = []     # paths to remove on exit
-_OWNED_PIDS = []        # pids — derived from _OWNED_PROCS, kept for back-compat
-_OWNED_PROCS = {}       # pid -> subprocess.Popen
+_OWNED_PROCS = {}       # pid -> subprocess.Popen — single source of truth
 
 
 def _terminate_proc(proc, *, timeout=2.0):
@@ -183,8 +181,6 @@ def _cleanup_owned_browsers():
         proc = _OWNED_PROCS.pop(pid, None)
         if proc is not None:
             _terminate_proc(proc, timeout=1.0)
-        if pid in _OWNED_PIDS:
-            _OWNED_PIDS.remove(pid)
     for path in list(_TEMP_PROFILES):
         try: shutil.rmtree(path, ignore_errors=True)
         except Exception: pass
@@ -193,58 +189,73 @@ def _cleanup_owned_browsers():
 atexit.register(_cleanup_owned_browsers)
 
 
+def _pid_alive(pid):
+    """True if a PID is alive. False on ProcessLookupError; True on
+    PermissionError (process exists but owned by another user)."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
 def kill_browser(pid, *, timeout=2.0, force=False):
     """Terminate a launch_browser-spawned Chromium PID. Returns True if the
-    process actually went away within timeout, False otherwise. Idempotent.
+    process is gone (either we killed it, or it was already dead). Returns
+    False only when we refused to act (untracked + alive + not forced) or
+    the kill demonstrably did not take within timeout.
 
     P2-1 (Hermes audit): refuses to kill PIDs this process didn't spawn via
     launch_browser, unless force=True is passed.
 
-    v0.5.3 (Hermes T6 audit): when we own the Popen, terminate + wait()
-    properly so the child is reaped, and return True on successful exit.
-    The previous implementation only fired signals and returned False
-    unconditionally after the SIGKILL path, leaving the parent unaware that
-    the kill succeeded AND leaving the child as a zombie until parent exits.
-    """
-    proc = _OWNED_PROCS.get(pid)
-    if proc is None:
-        # Not an owned Popen. Refuse unless force=True (P2-1 ownership rule).
-        if not force:
-            return False
-        # Force path: signal-based fallback for non-tracked PIDs (mostly used
-        # by tests that append a fake PID directly to _OWNED_PIDS).
-        import time as _t
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
-            return True
-        except Exception:
-            return False
-        deadline = _t.time() + timeout
-        while _t.time() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
-                return True
-            _t.sleep(0.05)
-        try: os.kill(pid, signal.SIGKILL)
-        except Exception: pass
-        # Confirm the SIGKILL took
-        try:
-            os.kill(pid, 0)
-            return False  # still alive
-        except ProcessLookupError:
-            if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
-            return True
+    v0.5.5: now genuinely idempotent. Calling kill_browser(pid) twice
+    returns True both times — the second call sees the process is dead
+    and returns True instead of the previous False ("Popen no longer
+    tracked, refused"). Agents doing retry loops no longer misread the
+    second call as a hung process.
 
-    # Owned-Popen path: use the Popen API for proper terminate+reap
-    ok = _terminate_proc(proc, timeout=timeout)
-    _OWNED_PROCS.pop(pid, None)
-    if pid in _OWNED_PIDS:
-        _OWNED_PIDS.remove(pid)
-    return ok
+    v0.5.3 (Hermes T6 audit): when we own the Popen, terminate + wait()
+    properly so the child is reaped."""
+    proc = _OWNED_PROCS.pop(pid, None)
+    if proc is not None:
+        # Owned-Popen path: use the Popen API for proper terminate+reap
+        return _terminate_proc(proc, timeout=timeout)
+
+    # Untracked PID. Idempotent fast-path: if already dead, success.
+    if not _pid_alive(pid):
+        return True
+
+    # Alive AND not tracked. Refuse unless force=True (P2-1 ownership rule).
+    if not force:
+        return False
+
+    # Force path for live untracked PIDs. Best-effort signal escalation;
+    # we cannot wait() because we are not this PID's parent.
+    import time as _t
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True  # raced and went away
+    except Exception:
+        return False
+    deadline = _t.time() + timeout
+    while _t.time() < deadline:
+        if not _pid_alive(pid):
+            return True
+        _t.sleep(0.05)
+    try: os.kill(pid, signal.SIGKILL)
+    except Exception: pass
+    # SIGKILL is async — the kernel still needs to reap. Poll up to 1s.
+    confirm_deadline = _t.time() + 1.0
+    while _t.time() < confirm_deadline:
+        if not _pid_alive(pid):
+            return True
+        _t.sleep(0.05)
+    return False
 
 
 def find_free_port(start=9222, end=9322):
@@ -273,14 +284,15 @@ def claim_port(start=9222, end=9322):
     binds to it (browser-harness's launch_browser does this internally).
     Closes the TOCTOU race that find_free_port has."""
     for port in range(start, end):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             # SO_REUSEADDR off so a parallel claim can't race-win the port
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
             s.bind(("127.0.0.1", port))
             s.listen(1)
             return port, s
-        except OSError:
+        except Exception:
+            # Any failure (OSError, MemoryError, etc.) — close socket, try next
             try: s.close()
             except Exception: pass
             continue
@@ -289,20 +301,35 @@ def claim_port(start=9222, end=9322):
 
 def verify_browser_ready(cdp_url, *, timeout=10.0):
     """Poll {cdp_url}/json/version until it responds or timeout. Returns
-    {'ready': bool, 'browser': str|None, 'elapsed': float}."""
+    {'ready': bool, 'browser': str|None, 'elapsed': float, 'last_error': str|None}.
+
+    last_error distinguishes 'endpoint never came up' (None on success,
+    'connection refused' on miss) from 'endpoint is up but rejected the
+    request' (HTTP 4xx/5xx). The latter is rare today but happens with
+    newer Chromium versions auth-walling DevTools."""
     import time as _t
     import urllib.request, urllib.error
-    deadline = _t.time() + timeout
+    start = _t.time()
+    deadline = start + timeout
+    last_error = None
     while _t.time() < deadline:
         try:
             with urllib.request.urlopen(f"{cdp_url}/json/version", timeout=1) as r:
                 import json
                 data = json.loads(r.read())
                 return {"ready": True, "browser": data.get("Browser"),
-                        "elapsed": round(_t.time() - (deadline - timeout), 2)}
-        except (urllib.error.URLError, ConnectionError, OSError, ValueError):
+                        "elapsed": round(_t.time() - start, 2),
+                        "last_error": None}
+        except urllib.error.HTTPError as e:
+            # Endpoint up but rejected — preserve the HTTP status for callers
+            last_error = f"http {e.code}: {e.reason}"
             _t.sleep(0.2)
-    return {"ready": False, "browser": None, "elapsed": timeout}
+        except (urllib.error.URLError, ConnectionError, OSError, ValueError) as e:
+            last_error = str(e) or type(e).__name__
+            _t.sleep(0.2)
+    return {"ready": False, "browser": None,
+            "elapsed": round(_t.time() - start, 2),
+            "last_error": last_error}
 
 
 def launch_browser(name, *, port=None, profile_dir=None, headless=False,
@@ -373,11 +400,10 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    # Track Popen + PID + tempdir for atexit cleanup so this process doesn't
-    # leak browser instances or 50-500MB user-data-dirs on disk.
-    # v0.5.3: store the Popen object (not just the PID) so kill_browser can
-    # terminate + wait() to actually reap the child.
-    _OWNED_PIDS.append(proc.pid)
+    # Track Popen + tempdir for atexit cleanup so this process doesn't leak
+    # browser instances or 50-500MB user-data-dirs on disk.
+    # v0.5.3: store the Popen object so kill_browser can terminate + wait().
+    # v0.5.5: _OWNED_PROCS is now the single source of truth (no _OWNED_PIDS).
     _OWNED_PROCS[proc.pid] = proc
     if fresh_profile and not profile_dir:
         _TEMP_PROFILES.append(profile)

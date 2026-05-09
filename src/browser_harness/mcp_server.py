@@ -419,6 +419,37 @@ def t_launch_browser(name: str, port: int = None, headless: bool = False,
 
 
 @tool(
+    "kill_browser",
+    "Terminate a launch_browser-spawned Chromium PID. Idempotent — calling "
+    "twice on the same PID returns ok=True both times. Refuses to kill PIDs "
+    "this server didn't spawn unless force=True. Returns {killed: bool}.",
+    {"type": "object", "properties": {
+        "pid": {"type": "integer"},
+        "timeout": {"type": "number"},
+        "force": {"type": "boolean"},
+    }, "required": ["pid"]},
+)
+def t_kill_browser(pid: int, timeout: float = 2.0, force: bool = False):
+    from . import helpers as H
+    return _ok({"killed": H.kill_browser(pid, timeout=timeout, force=force)})
+
+
+@tool(
+    "verify_browser_ready",
+    "Poll a Chromium CDP URL until /json/version responds or timeout. "
+    "Returns {ready, browser, elapsed, last_error}. Use after launch_browser "
+    "to confirm the spawned process actually bound the debugging port.",
+    {"type": "object", "properties": {
+        "cdp_url": {"type": "string"},
+        "timeout": {"type": "number"},
+    }, "required": ["cdp_url"]},
+)
+def t_verify_browser_ready(cdp_url: str, timeout: float = 10.0):
+    from . import helpers as H
+    return _ok(H.verify_browser_ready(cdp_url, timeout=timeout))
+
+
+@tool(
     "is_local_only",
     "Returns whether BH_LOCAL_ONLY=1 (or [network] local_only = true in "
     "bh-policy.toml) is currently in effect — i.e., harness-initiated egress "

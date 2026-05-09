@@ -70,25 +70,28 @@ def test_launch_browser_rejects_unknown_name():
 
 
 def test_helpers_reexports_browser_lifecycle_surface():
-    """v0.5.4 (Hermes T6 follow-up): every browser-lifecycle primitive must
-    be reachable from browser_harness.helpers — not just from the private
-    _browsers module — so `browser-harness -c '...'` agents can use them
-    by short name."""
-    from browser_harness import helpers
+    """v0.5.5: every browser-lifecycle primitive must be reachable from
+    browser_harness.helpers AND must be the same callable as in _browsers
+    (catches accidental shadowing — e.g. someone redefining `kill_browser`
+    later in helpers.py would pass a hasattr check but fail this `is` check)."""
+    from browser_harness import helpers, _browsers
     for name in ("detect_browsers", "find_free_port", "claim_port",
                  "launch_browser", "kill_browser", "verify_browser_ready"):
         assert hasattr(helpers, name), \
             f"helpers.{name} missing — re-export drift caught by regression test"
+        assert getattr(helpers, name) is getattr(_browsers, name), \
+            f"helpers.{name} is not _browsers.{name} — shadowing detected"
 
 
-def test_kill_browser_refuses_unowned_pid_without_force():
-    """P2-1 (Hermes audit): kill_browser must not SIGTERM PIDs we didn't spawn."""
-    _browsers._OWNED_PIDS.clear()
-    fake_pid = 99999999
-    # Not in _OWNED_PIDS → refuse
-    assert _browsers.kill_browser(fake_pid, timeout=0.1) is False
-    # With force=True it proceeds (and the dead pid is treated as success)
-    assert _browsers.kill_browser(fake_pid, timeout=0.1, force=True) is True
+def test_kill_browser_refuses_unowned_live_pid_without_force():
+    """P2-1 (Hermes audit): kill_browser must not SIGTERM PIDs we didn't spawn.
+    v0.5.5: the live + untracked + not-forced case is the one that returns False;
+    a dead untracked PID returns True (idempotent — the call's intent is satisfied)."""
+    _browsers._OWNED_PROCS.clear()
+    # PID 1 is init/launchd — alive, not ours, must refuse without force
+    assert _browsers.kill_browser(1, timeout=0.1) is False
+    # A dead untracked PID is idempotently True (already gone)
+    assert _browsers.kill_browser(99999999, timeout=0.1) is True
 
 
 # --- v0.5.0 additions ---
@@ -116,20 +119,28 @@ def test_verify_browser_ready_handles_bad_url():
     assert out["browser"] is None
 
 
-def test_kill_browser_owned_pid_proceeds():
-    """When PID is in _OWNED_PIDS but no Popen object is tracked (test
-    fixtures that append PIDs directly), kill_browser must NOT auto-fail.
-    It still refuses by default (no Popen + not force) but with force=True
-    falls back to signal-based — and an already-dead PID returns True."""
-    _browsers._OWNED_PIDS.clear()
+def test_kill_browser_idempotent_returns_true_on_second_call():
+    """v0.5.5 (post-T6 cleanup): kill_browser is genuinely idempotent. The
+    first call kills the process (returns True). The second call sees the
+    PID is no longer tracked AND no longer alive → returns True. Previously
+    the second call returned False ("Popen no longer tracked, refused"),
+    breaking agent retry loops."""
     _browsers._OWNED_PROCS.clear()
-    fake_pid = 99999998
-    _browsers._OWNED_PIDS.append(fake_pid)
-    # No Popen tracked → default refuses (matches the v0.5.3 "owned-Popen-only" check)
-    assert _browsers.kill_browser(fake_pid, timeout=0.1) is False
-    # With force=True the signal-based fallback runs; dead pid → True
-    assert _browsers.kill_browser(fake_pid, timeout=0.1, force=True) is True
-    assert fake_pid not in _browsers._OWNED_PIDS
+    class FakeProc:
+        def __init__(self):
+            self.pid = 33335
+            self._gone = False
+        def poll(self): return 0 if self._gone else None
+        def terminate(self): self._gone = True
+        def kill(self): self._gone = True
+        def wait(self, timeout=None): return 0
+    fake = FakeProc()
+    _browsers._OWNED_PROCS[fake.pid] = fake
+    # First call: tracked Popen path, terminate+wait → True
+    assert _browsers.kill_browser(fake.pid, timeout=0.5) is True
+    assert fake.pid not in _browsers._OWNED_PROCS
+    # Second call: untracked + dead PID (33335 has never been a real PID) → True
+    assert _browsers.kill_browser(fake.pid, timeout=0.1) is True
 
 
 # v0.5.3 — regression: Hermes T6 finding
@@ -149,16 +160,13 @@ def test_kill_browser_owned_popen_returns_true_on_terminate(monkeypatch):
         def wait(self, timeout=None): self._waited = True; return 0
         def kill(self): self._terminated = True
     fake = FakeProc()
-    _browsers._OWNED_PIDS.clear()
     _browsers._OWNED_PROCS.clear()
-    _browsers._OWNED_PIDS.append(fake.pid)
     _browsers._OWNED_PROCS[fake.pid] = fake
     result = _browsers.kill_browser(fake.pid, timeout=2.0)
     assert result is True, "Owned Popen + clean terminate must return True"
     assert fake._terminated, "terminate() must have been called"
     assert fake._waited, "wait() must have been called (so child is reaped, not zombie)"
     assert fake.pid not in _browsers._OWNED_PROCS
-    assert fake.pid not in _browsers._OWNED_PIDS
 
 
 def test_kill_browser_owned_popen_falls_back_to_kill_on_timeout(monkeypatch):
@@ -180,9 +188,7 @@ def test_kill_browser_owned_popen_falls_back_to_kill_on_timeout(monkeypatch):
                 raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
             return 0
     fake = FakeProc()
-    _browsers._OWNED_PIDS.clear()
     _browsers._OWNED_PROCS.clear()
-    _browsers._OWNED_PIDS.append(fake.pid)
     _browsers._OWNED_PROCS[fake.pid] = fake
     assert _browsers.kill_browser(fake.pid, timeout=0.1) is True
     # terminate then timeout-wait then kill then successful-wait
@@ -207,13 +213,11 @@ def test_owned_pids_tracked_after_launch(monkeypatch):
         "chrome": {"binary": "/fake/chrome", "profile": "/fake/profile", "installed": True}
     })
     # Reset trackers
-    _browsers._OWNED_PIDS.clear()
     _browsers._OWNED_PROCS.clear()
     _browsers._TEMP_PROFILES.clear()
     info = _browsers.launch_browser("chrome", port=49250, fresh_profile=True)
     assert info["pid"] == 12345
-    assert 12345 in _browsers._OWNED_PIDS
-    # v0.5.3: Popen tracked too
+    # v0.5.5: _OWNED_PROCS is the single source of truth (no _OWNED_PIDS)
     assert 12345 in _browsers._OWNED_PROCS
     assert isinstance(_browsers._OWNED_PROCS[12345], FakeProc)
     # Tempdir tracked for cleanup
@@ -232,7 +236,7 @@ def test_launch_browser_headless_flag_in_command(monkeypatch):
     monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
         "chrome": {"binary": "/fake/chrome", "profile": "/fake/profile", "installed": True}
     })
-    _browsers._OWNED_PIDS.clear()
+    _browsers._OWNED_PROCS.clear()
     info = _browsers.launch_browser("chrome", port=49251, headless=True, fresh_profile=True)
     assert info["pid"] == 23456
     assert "--headless=new" in captured["cmd"]
@@ -252,7 +256,7 @@ def test_launch_browser_warns_on_default_profile_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
         "chrome": {"binary": "/fake/chrome", "profile": str(profile_dir), "installed": True}
     })
-    _browsers._OWNED_PIDS.clear()
+    _browsers._OWNED_PROCS.clear()
     info = _browsers.launch_browser("chrome", port=49252, fresh_profile=False)
     assert info.get("warning") == "default_profile_already_in_use"
 

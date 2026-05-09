@@ -1,5 +1,91 @@
 # Changelog
 
+## [0.5.5] — 2026-05-09 (gstack third-pass review: 10 findings closed)
+
+Independent gstack review of the v0.5.2..v0.5.4 patch series surfaced 3
+P1, 4 P2, and 3 P3 issues that Hermes's two prior audit passes had not
+caught. All 10 are closed in this release. The headline is the MCP
+parity gap (P1-1) — v0.5.4's stated motivation was "every browser
+lifecycle primitive reachable by short name", but the patch only
+covered the `helpers.*` surface; MCP-driven agents still couldn't kill
+what they spawned. v0.5.5 closes that, plus collapses the residual
+`_OWNED_PIDS` / `_OWNED_PROCS` dual-tracking footgun the v0.5.3 patch
+left behind.
+
+### P1 — bugs / contract violations
+
+- **MCP exposure parity** (mcp_server.py): `t_kill_browser` and
+  `t_verify_browser_ready` are now exposed as MCP tools alongside
+  `t_launch_browser`. Without these, an MCP-driven agent calling
+  `t_launch_browser` had no way to reap the result — every spawned
+  Chromium leaked until the MCP server itself exited. Same failure
+  category as Hermes T6.
+
+- **`kill_browser` is now genuinely idempotent** (_browsers.py:196-247):
+  the docstring claimed idempotence; the code returned True then False on
+  back-to-back calls because the second call found `proc is None` and
+  refused. Fixed by treating "untracked + not alive" as success — the
+  call's intent (be dead) is satisfied. Agent retry loops no longer
+  misread the second call as a hung process.
+
+- **Re-export regression test strengthened** (test_browsers.py): the v0.5.4
+  test only checked `hasattr(helpers, name)`. Replaced with
+  `helpers.X is _browsers.X` which catches accidental shadowing
+  (`kill_browser = None`, or a later import overwriting the symbol) —
+  the actual failure mode the test was created to prevent.
+
+### P2 — footguns / latent races
+
+- **`_OWNED_PIDS` removed** (_browsers.py): the parallel list "kept for
+  back-compat" in v0.5.3 was a footgun, not a shim. `_OWNED_PROCS` is
+  now the single source of truth; the four bug categories that
+  depended on the dual-tracking (drift, SIGKILL race, `list.remove`
+  TOCTOU, zombies-from-Popen-less-PIDs) collapse into one fix.
+
+- **SIGKILL confirmation race fixed** (_browsers.py:218-241): the
+  force-fallback path used to check `os.kill(pid, 0)` immediately after
+  `os.kill(pid, signal.SIGKILL)` and return False if the kernel hadn't
+  reaped yet. Now polls existence for up to 1s after SIGKILL — same
+  pattern as the SIGTERM phase, just shorter window.
+
+- **atexit + threaded `kill_browser` race eliminated** (_browsers.py:172-180):
+  the `_OWNED_PIDS.remove()` TOCTOU between `in` check and `remove`
+  call is gone with the list itself. Atomic dict.pop replaces it.
+
+### P3 — minor
+
+- **`claim_port` no longer leaks sockets on non-OSError listen failures**
+  (_browsers.py:281-294): `try/finally` shape with broadened exception
+  catch closes the socket on any failure path.
+
+- **`verify_browser_ready` now surfaces `last_error`** (_browsers.py:296-326):
+  HTTPError (4xx/5xx from a DevTools auth wall — possible on newer Chrome
+  versions) is captured separately from URLError, so callers can
+  distinguish "endpoint never came up" from "endpoint up but rejected".
+  `elapsed` is now measured from start, not derived from deadline.
+
+- **Test isolation parity** (test_skills.py): `_cached_mtime = None`
+  reset added to match `test_policy.py`. Both autouse fixtures now
+  clear the same three policy cache fields.
+
+### Tests
+
+- New `test_kill_browser_idempotent_returns_true_on_second_call` —
+  reproduces the P1-2 bug pre-fix.
+- `test_helpers_reexports_browser_lifecycle_surface` strengthened
+  with `is` identity check (P1-3).
+- `test_kill_browser_refuses_unowned_live_pid_without_force` replaces
+  the previous test that relied on the now-removed `_OWNED_PIDS`.
+
+### Live-tested
+
+End-to-end against a real production site (not example.com). Verified:
+launch_browser → verify_browser_ready → CDP attach → page navigate →
+page_info → kill_browser → second kill_browser (idempotent True) →
+process actually gone (no helpers/zombies via `pgrep -P`).
+
+---
+
 ## [0.5.4] — 2026-05-09 (helpers re-exports: kill_browser, verify_browser_ready, claim_port)
 
 Bug surfaced when running T6 against the live Hermes venv after v0.5.3:
