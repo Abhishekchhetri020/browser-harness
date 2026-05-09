@@ -766,5 +766,5 @@ from ._policy import policy_path, reload_policy, is_auth_wall  # noqa: E402, F40
 # Sprint 4: skill registry — list, validate, package, publish
 from ._skills import list_skills, validate_skill, package_skill, publish_skill, skills_banner  # noqa: E402, F401
 # Sprint 5: multi-Chromium fan-out + EU-friendly local-only mode
-from ._browsers import detect_browsers, find_free_port, launch_browser  # noqa: E402, F401
+from ._browsers import detect_browsers, find_free_port, claim_port, launch_browser, kill_browser, verify_browser_ready  # noqa: E402, F401
 from ._egress import is_local_only, LocalOnlyError  # noqa: E402, F401

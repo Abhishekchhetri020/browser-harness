@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.5.4] — 2026-05-09 (helpers re-exports: kill_browser, verify_browser_ready, claim_port)
+
+Bug surfaced when running T6 against the live Hermes venv after v0.5.3:
+`verify_browser_ready` (added in v0.5.0) and `kill_browser` (added in
+v0.4.1) were never re-exported via `helpers.py`. They lived only in the
+underscore-prefix module `browser_harness._browsers` — agents using
+`browser-harness -c '...'` (where `helpers.*` is auto-imported) couldn't
+reach them by short name.
+
+### Fixed
+
+- `browser_harness.helpers` now re-exports `kill_browser`,
+  `verify_browser_ready`, and `claim_port` alongside the existing
+  `detect_browsers`, `find_free_port`, `launch_browser`.
+
+### Test added (regression)
+
+- `test_helpers_reexports_browser_lifecycle_surface` — asserts every
+  v0.5+ public browser primitive is reachable as
+  `from browser_harness.helpers import …`. Catches future re-export drift.
+
+181/181 unit tests still pass + new regression.
+
 ## [0.5.3] — 2026-05-09 (Hermes T6 fix — kill_browser actually reaps)
 
 Hermes's third-pass smoke audit ran v0.5.2 against real Chrome and surfaced

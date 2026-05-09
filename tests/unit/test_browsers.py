@@ -69,6 +69,18 @@ def test_launch_browser_rejects_unknown_name():
         _browsers.launch_browser("netscape")
 
 
+def test_helpers_reexports_browser_lifecycle_surface():
+    """v0.5.4 (Hermes T6 follow-up): every browser-lifecycle primitive must
+    be reachable from browser_harness.helpers — not just from the private
+    _browsers module — so `browser-harness -c '...'` agents can use them
+    by short name."""
+    from browser_harness import helpers
+    for name in ("detect_browsers", "find_free_port", "claim_port",
+                 "launch_browser", "kill_browser", "verify_browser_ready"):
+        assert hasattr(helpers, name), \
+            f"helpers.{name} missing — re-export drift caught by regression test"
+
+
 def test_kill_browser_refuses_unowned_pid_without_force():
     """P2-1 (Hermes audit): kill_browser must not SIGTERM PIDs we didn't spawn."""
     _browsers._OWNED_PIDS.clear()
