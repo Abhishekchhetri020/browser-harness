@@ -274,6 +274,8 @@ class Daemon:
         if meta == "drain_events":
             out = list(self.events); self.events.clear()
             return {"events": out}
+        if meta == "peek_events":
+            return {"events": list(self.events)}
         if meta == "session":     return {"session_id": self.session}
         if meta == "connection_status":
             if not self.target_id:

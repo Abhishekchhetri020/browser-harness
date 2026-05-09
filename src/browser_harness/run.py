@@ -86,6 +86,24 @@ def main():
     if args and args[0] == "--update":
         yes = any(a in {"-y", "--yes"} for a in args[1:])
         sys.exit(run_update(yes=yes))
+    if args and args[0] == "--health-check":
+        if not daemon_alive():
+            print("FAIL: daemon not running", file=sys.stderr)
+            sys.exit(1)
+        from . import _ipc as ipc
+        try:
+            c, token = ipc.connect(NAME, timeout=2.0)
+            try:
+                resp = ipc.request(c, token, {"method": "Target.getTargets", "params": {}})
+            finally:
+                c.close()
+            if "result" not in resp:
+                raise RuntimeError(resp.get("error") or "no result in CDP response")
+        except Exception as e:
+            print(f"FAIL: {e}", file=sys.stderr)
+            sys.exit(1)
+        print("OK")
+        return
     if args and args[0] == "--reload":
         restart_daemon()
         print("daemon stopped — will restart fresh on next call")

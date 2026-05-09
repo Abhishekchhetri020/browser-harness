@@ -1,3 +1,8 @@
+---
+host: "*.amazon.com"
+steps_skipped: 8
+last_verified: 2025-04-18
+---
 # Amazon — Product Search & Data Extraction
 
 Field-tested against amazon.com on 2025-04-18 using a logged-in Chrome session.

@@ -10,7 +10,7 @@ from . import helpers as H
 
 def network_requests(*, last_seconds: float = 30.0, limit: int = 100) -> list[dict]:
     """Recently-seen network requests. Filters chrome-internals out."""
-    evs = H.drain_events() or []
+    evs = H.peek_events() or []
     out = []
     cutoff = time.time() - last_seconds
     for ev in evs:
@@ -49,7 +49,7 @@ def network_requests(*, last_seconds: float = 30.0, limit: int = 100) -> list[di
 
 def console_logs(*, last_seconds: float = 30.0, limit: int = 100) -> list[dict]:
     """Recent console.log / warning / error from page."""
-    evs = H.drain_events() or []
+    evs = H.peek_events() or []
     out = []
     cutoff = time.time() - last_seconds
     for ev in evs:

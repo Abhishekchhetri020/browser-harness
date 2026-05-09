@@ -66,10 +66,24 @@ def t_goto_url(url: str):
     return _ok(H.page_info())
 
 
-@tool("page_info", "Title, URL, viewport, scroll position of the active tab.")
-def t_page_info():
+@tool(
+    "page_info",
+    "URL, title, viewport, scroll, and (by default) AX-tree refs — all in one call. "
+    "Pass r1/r2/... refs to click_ref / type_in_ref. "
+    "Set refs=false to skip the AX snapshot, console=true for recent errors, "
+    "screenshot=true to include a screenshot path.",
+    {"type": "object", "properties": {
+        "refs": {"type": "boolean"},
+        "console": {"type": "boolean"},
+        "screenshot": {"type": "boolean"},
+        "max_nodes": {"type": "integer"},
+    }},
+)
+def t_page_info(refs: bool = True, console: bool = False,
+                screenshot: bool = False, max_nodes: int = 200):
     from . import helpers as H
-    return _ok(H.page_info())
+    return _ok(H.page_info(refs=refs, console=console,
+                           screenshot=screenshot, max_nodes=max_nodes))
 
 
 @tool(

@@ -50,7 +50,12 @@ def test_goto_url_includes_domain_skills_when_enabled(tmp_path, monkeypatch):
     _seed_skill(tmp_path)
     with patch("browser_harness.helpers.cdp", return_value={"frameId": "f"}):
         result = helpers.goto_url("https://www.example.com/")
-    assert result == {"frameId": "f", "domain_skills": ["scraping.md"]}
+    assert result == {
+        "frameId": "f",
+        "domain_skills": ["scraping.md"],
+        "skills": [{"file": "scraping.md", "host": None, "steps_skipped": None, "last_verified": None}],
+        "total_steps_skipped": 0,
+    }
 
 
 def test_page_info_raises_clear_error_on_js_exception():

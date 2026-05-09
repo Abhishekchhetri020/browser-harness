@@ -3,11 +3,17 @@
 Core helpers live here. Agent-editable helpers live in
 BH_AGENT_WORKSPACE/agent_helpers.py.
 """
-import base64, importlib.util, json, math, os, sys, time, urllib.request
+import base64, importlib.util, json, math, os, re, sys, time, urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
 from . import _ipc as ipc
+from ._audit import audit
+
+
+class SecurityError(Exception):
+    """Raised when a call is blocked by the security guardrail (prompt-injection defense)."""
+    pass
 
 
 CORE_DIR = Path(__file__).resolve().parent
@@ -55,6 +61,7 @@ def cdp(method, session_id=None, **params):
 
 
 def drain_events():  return _send({"meta": "drain_events"})["events"]
+def peek_events():   return _send({"meta": "peek_events"})["events"]
 
 
 def _js_snippet(expression, limit=160):
@@ -155,16 +162,50 @@ def _has_return_statement(expression):
     return False
 
 
+def _parse_frontmatter(text):
+    """Parse YAML-like frontmatter from a markdown string.
+
+    Matches ``---\\n(...)\\n---\\n`` at the start. Only ``key: value`` lines (no
+    nesting / lists). Values coerce to int when possible; surrounding quotes are
+    stripped. Returns {} when no frontmatter block is found."""
+    import re
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
+    if not m: return {}
+    out = {}
+    for line in m.group(1).splitlines():
+        if ":" not in line: continue
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        try: out[k] = int(v)
+        except ValueError: out[k] = v
+    return out
+
+
 # --- navigation / page ---
 def goto_url(url):
     r = cdp("Page.navigate", url=url)
     if os.environ.get("BH_DOMAIN_SKILLS") != "1":
         return r
     d = (AGENT_WORKSPACE / "domain-skills" / (urlparse(url).hostname or "").removeprefix("www.").split(".")[0])
-    return {**r, "domain_skills": sorted(p.name for p in d.rglob("*.md"))[:10]} if d.is_dir() else r
+    if not d.is_dir(): return r
+    files = sorted(d.rglob("*.md"))[:10]
+    skills, total = [], 0
+    for p in files:
+        fm = _parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+        ss = fm.get("steps_skipped") if isinstance(fm.get("steps_skipped"), int) else None
+        if ss is not None: total += ss
+        skills.append({"file": p.name, "host": fm.get("host") or None,
+                       "steps_skipped": ss, "last_verified": fm.get("last_verified") or None})
+    return {**r, "domain_skills": [s["file"] for s in skills],
+            "skills": skills, "total_steps_skipped": total}
 
-def page_info():
+def page_info(refs=True, console=False, screenshot=False, max_nodes=200):
     """{url, title, w, h, sx, sy, pw, ph} — viewport + scroll + page size.
+
+    With refs=True (default), also returns "refs": AX-tree snapshot keyed by
+    r1/r2/... refs you can pass to click_ref / type_in_ref. With console=True,
+    adds "console": recent console errors. With screenshot=True, adds
+    "screenshot": path to a fresh PNG.
 
     If a native dialog (alert/confirm/prompt/beforeunload) is open, returns
     {dialog: {type, message, ...}} instead — the page's JS thread is frozen
@@ -173,7 +214,19 @@ def page_info():
     if dialog:
         return {"dialog": dialog}
     expression = "JSON.stringify({url:location.href,title:document.title,w:innerWidth,h:innerHeight,sx:scrollX,sy:scrollY,pw:document.documentElement.scrollWidth,ph:document.documentElement.scrollHeight})"
-    return json.loads(_runtime_evaluate(expression))
+    out = json.loads(_runtime_evaluate(expression))
+    if refs:
+        from . import snapshot
+        try: out["refs"] = snapshot.accessibility_snapshot(max_nodes=max_nodes)
+        except Exception as e: out["refs_error"] = str(e)
+    if console:
+        from . import observation
+        try: out["console"] = observation.console_logs(last_seconds=30.0, limit=20)
+        except Exception as e: out["console_error"] = str(e)
+    if screenshot:
+        try: out["screenshot"] = capture_screenshot()
+        except Exception as e: out["screenshot_error"] = str(e)
+    return out
 
 # --- input ---
 _debug_click_counter = 0
@@ -422,12 +475,38 @@ def wait_for_network_idle(timeout=10.0, idle_ms=500):
         time.sleep(0.1)
     return False
 
+_JS_SENSITIVE = re.compile(r"document\.cookie|localStorage|sessionStorage|indexeddb", re.IGNORECASE)
+_JS_FETCH_HOST = re.compile(r"""fetch\s*\(\s*['"]https?://([^'"/\s]+)""", re.IGNORECASE)
+
+
+def _js_is_sensitive(expression):
+    """v1 heuristic: flag credential/storage access OR fetch() to a host other than the current tab.
+    Conservative — prefers false-permits over false-blocks."""
+    if _JS_SENSITIVE.search(expression):
+        return True
+    fetch_hosts = [m.group(1).lower() for m in _JS_FETCH_HOST.finditer(expression)]
+    if not fetch_hosts:
+        return False
+    try:
+        cur = current_tab().get("url", "")
+        page_host = urlparse(cur).hostname if cur and not cur.startswith(INTERNAL) else None
+    except Exception:
+        page_host = None
+    if page_host is None:
+        return False
+    return any(h != page_host.lower() for h in fetch_hosts)
+
+
 def js(expression, target_id=None):
     """Run JS in the attached tab (default) or inside an iframe target (via iframe_target()).
 
     Expressions with top-level `return` are automatically wrapped in an IIFE, so both
     `document.title` and `const x = 1; return x` are valid inputs.
     """
+    if _js_is_sensitive(expression) and not os.environ.get("BH_ALLOW_SENSITIVE_JS"):
+        audit("js_blocked", expression_excerpt=expression[:200])
+        raise SecurityError("js() expression touches credentials/storage/cross-origin fetch — set BH_ALLOW_SENSITIVE_JS=1 to override (logged).")
+    audit("js_call", expression_excerpt=expression[:200])
     sid = cdp("Target.attachToTarget", targetId=target_id, flatten=True)["sessionId"] if target_id else None
     if _has_return_statement(expression) and not expression.strip().startswith("("):
         expression = f"(function(){{{expression}}})()"
@@ -460,6 +539,20 @@ def http_get(url, headers=None, timeout=20.0):
 
     When BROWSER_USE_API_KEY is set, routes through the fetch-use proxy (handles bot
     detection, residential proxies, retries). Falls back to local urllib otherwise."""
+    req_host = urlparse(url).hostname
+    try:
+        cur_url = current_tab().get("url", "")
+        page_host = urlparse(cur_url).hostname if cur_url and not cur_url.startswith(INTERNAL) else None
+    except Exception:
+        page_host = None
+    if page_host is None:
+        audit("http_get", url=url, page_origin=None, page_origin_unknown=True, cross_origin=None)
+    else:
+        cross = (req_host or "").lower() != page_host.lower()
+        if cross and not os.environ.get("BH_ALLOW_CROSS_ORIGIN_FETCH"):
+            audit("http_get_blocked", url=url, page_origin=page_host)
+            raise SecurityError(f"http_get to {req_host} from page {page_host} — likely prompt-injection exfil. Set BH_ALLOW_CROSS_ORIGIN_FETCH=1 to override (logged).")
+        audit("http_get", url=url, page_origin=page_host, cross_origin=cross)
     if os.environ.get("BROWSER_USE_API_KEY"):
         try:
             from fetch_use import fetch_sync
