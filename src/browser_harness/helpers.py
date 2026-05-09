@@ -594,8 +594,11 @@ def js(expression, target_id=None):
     `document.title` and `const x = 1; return x` are valid inputs.
     """
     if _js_is_sensitive(expression) and not os.environ.get("BH_ALLOW_SENSITIVE_JS"):
-        audit("js_blocked", expression_excerpt=expression[:200])
-        raise SecurityError("js() expression touches credentials/storage/cross-origin fetch — set BH_ALLOW_SENSITIVE_JS=1 to override (logged).")
+        from . import _policy
+        page_host = _live_page_host()
+        if not _policy.js_sensitive_allowed_on(page_host):
+            audit("js_blocked", expression_excerpt=expression[:200], page_host=page_host)
+            raise SecurityError(f"js() expression touches credentials/storage/cross-origin fetch (page: {page_host}) — set BH_ALLOW_SENSITIVE_JS=1 OR add {page_host!r} to [js] allow_sensitive_on in bh-policy.toml (logged).")
     audit("js_call", expression_excerpt=expression[:200])
     sid = cdp("Target.attachToTarget", targetId=target_id, flatten=True)["sessionId"] if target_id else None
     if _has_return_statement(expression) and not expression.strip().startswith("("):
@@ -694,8 +697,10 @@ def http_get(url, headers=None, timeout=20.0):
     else:
         cross = (req_host or "").lower() != page_host.lower()
         if cross and not os.environ.get("BH_ALLOW_CROSS_ORIGIN_FETCH"):
-            audit("http_get_blocked", url=url, page_origin=page_host)
-            raise SecurityError(f"http_get to {req_host} from page {page_host} — likely prompt-injection exfil. Set BH_ALLOW_CROSS_ORIGIN_FETCH=1 to override (logged).")
+            from . import _policy
+            if not _policy.http_get_cross_origin_allowed(req_host):
+                audit("http_get_blocked", url=url, page_origin=page_host, target_host=req_host)
+                raise SecurityError(f"http_get to {req_host} from page {page_host} — likely prompt-injection exfil. Set BH_ALLOW_CROSS_ORIGIN_FETCH=1 OR add {req_host!r} to [http_get] allow_cross_origin_to in bh-policy.toml (logged).")
         audit("http_get", url=url, page_origin=page_host, cross_origin=cross)
     if os.environ.get("BROWSER_USE_API_KEY"):
         try:
@@ -732,3 +737,6 @@ _load_agent_helpers()
 
 # Public re-export of the per-user shadow cache surface (Sprint 2 / "learn over time")
 from ._trace import autotrace, replay_skill, list_traces  # noqa: E402, F401
+# Sprint 3: auto-codification + trust-layer policy
+from ._codify import codify_trace, auto_codify_if_ready  # noqa: E402, F401
+from ._policy import policy_path, reload_policy, is_auth_wall  # noqa: E402, F401

@@ -1,0 +1,49 @@
+# browser-harness policy file
+# Lives at one of (first match wins):
+#   1. $BH_POLICY_FILE
+#   2. ./bh-policy.toml         (project-local)
+#   3. ~/.browser-harness/policy.toml  (user-global)
+#
+# When no file exists, defaults are used (matches today's behavior:
+# strict same-origin enforcement on http_get and js).
+
+# Per-host overrides for cross-origin HTTP fetches.
+# When agent code calls http_get(url) from page X, the request is blocked
+# unless target_host matches one of these globs OR
+# BH_ALLOW_CROSS_ORIGIN_FETCH is set in env.
+[http_get]
+allow_cross_origin_to = [
+    # "api.github.com",
+    # "*.amazonaws.com",
+]
+
+# Per-host overrides for sensitive JavaScript expressions.
+# When agent code calls js("...document.cookie..."), the call is blocked
+# unless current page hostname matches one of these globs OR
+# BH_ALLOW_SENSITIVE_JS is set in env.
+[js]
+allow_sensitive_on = [
+    # "docs.example.com",
+    # "*.internal.corp",
+]
+
+# Auth-wall domains. The agent should treat these as "human logs in here"
+# and refuse to type credentials. Surfaced via is_auth_wall(host_or_url).
+# When the [auth_walls] section is OMITTED, a sensible default list is used
+# (Google/Microsoft/Apple/GitHub/Yahoo logins). To disable the defaults
+# entirely, set domains = [].
+[auth_walls]
+domains = [
+    "accounts.google.com",
+    "login.microsoftonline.com",
+    "appleid.apple.com",
+    "github.com/login",
+    "login.live.com",
+    "login.yahoo.com",
+]
+
+# Skill registry trust tier (reserved for Sprint 4).
+# Loaded but not enforced yet.
+[skills]
+require_signed = false
+require_verified_within_days = 30

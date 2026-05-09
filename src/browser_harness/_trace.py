@@ -174,6 +174,11 @@ def replay_skill(host, intent, helpers_module=None):
             trace["last_used_at"] = _now_iso()
             trace["success_count"] = trace.get("success_count", 0) + 1
             path.write_text(json.dumps(trace, indent=2))
+            try:
+                from . import _codify
+                _codify.auto_codify_if_ready(host, intent)
+            except Exception:
+                pass
         except Exception: pass
     return {"ok": failure is None, "completed_steps": completed, "total_steps": len(steps),
             "failure": failure, "host": host, "intent": intent, "elapsed": elapsed}
