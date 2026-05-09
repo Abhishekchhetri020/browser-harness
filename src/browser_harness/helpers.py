@@ -479,6 +479,19 @@ _JS_SENSITIVE = re.compile(r"document\.cookie|localStorage|sessionStorage|indexe
 _JS_FETCH_HOST = re.compile(r"""fetch\s*\(\s*['"]https?://([^'"/\s]+)""", re.IGNORECASE)
 
 
+def _live_page_host():
+    """Get the actual page hostname via live JS eval — more reliable than
+    Target.getTargetInfo's url field, which can lag/empty after attach.
+    Returns None for about:blank, chrome://, eval failures, or no live page."""
+    try:
+        cur = _runtime_evaluate("location.href")
+        if not isinstance(cur, str) or not cur or cur.startswith(INTERNAL):
+            return None
+        return urlparse(cur).hostname
+    except Exception:
+        return None
+
+
 def _js_is_sensitive(expression):
     """v1 heuristic: flag credential/storage access OR fetch() to a host other than the current tab.
     Conservative — prefers false-permits over false-blocks."""
@@ -487,11 +500,7 @@ def _js_is_sensitive(expression):
     fetch_hosts = [m.group(1).lower() for m in _JS_FETCH_HOST.finditer(expression)]
     if not fetch_hosts:
         return False
-    try:
-        cur = current_tab().get("url", "")
-        page_host = urlparse(cur).hostname if cur and not cur.startswith(INTERNAL) else None
-    except Exception:
-        page_host = None
+    page_host = _live_page_host()
     if page_host is None:
         return False
     return any(h != page_host.lower() for h in fetch_hosts)
@@ -540,11 +549,7 @@ def http_get(url, headers=None, timeout=20.0):
     When BROWSER_USE_API_KEY is set, routes through the fetch-use proxy (handles bot
     detection, residential proxies, retries). Falls back to local urllib otherwise."""
     req_host = urlparse(url).hostname
-    try:
-        cur_url = current_tab().get("url", "")
-        page_host = urlparse(cur_url).hostname if cur_url and not cur_url.startswith(INTERNAL) else None
-    except Exception:
-        page_host = None
+    page_host = _live_page_host()
     if page_host is None:
         audit("http_get", url=url, page_origin=None, page_origin_unknown=True, cross_origin=None)
     else:
