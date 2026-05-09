@@ -81,3 +81,34 @@ def test_is_local_only_env_wins_over_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("BH_LOCAL_ONLY", "1")
     _policy.reload_policy()
     assert _egress.is_local_only() is True
+
+
+def test_http_get_local_only_blocks_cross_origin_urllib(monkeypatch):
+    """P0-1 (Hermes audit): under BH_LOCAL_ONLY=1, cross-origin http_get
+    must be refused, not just the fetch-use proxy."""
+    from browser_harness import helpers
+    monkeypatch.setenv("BH_LOCAL_ONLY", "1")
+    monkeypatch.delenv("BH_ALLOW_CROSS_ORIGIN_FETCH", raising=False)
+    # Mock _live_page_host so http_get sees the user is on example.com
+    monkeypatch.setattr(helpers, "_live_page_host", lambda: "example.com")
+    with pytest.raises(_egress.LocalOnlyError):
+        helpers.http_get("https://api.github.com/zen")
+
+
+def test_http_get_local_only_allows_same_origin(monkeypatch):
+    """Local-only must NOT raise LocalOnlyError on same-origin — same-origin is a
+    continuation of user-driven navigation. (We don't assert successful body
+    fetch here since that requires real network mocking; we just assert the
+    egress gate doesn't fire.)"""
+    from browser_harness import helpers, _egress
+    monkeypatch.setenv("BH_LOCAL_ONLY", "1")
+    monkeypatch.delenv("BH_ALLOW_CROSS_ORIGIN_FETCH", raising=False)
+    monkeypatch.setattr(helpers, "_live_page_host", lambda: "example.com")
+    # The egress gate must NOT fire for same-origin. We make the actual fetch
+    # raise something easily distinguishable so we know we got past the gate.
+    import urllib.request
+    def fake_urlopen(*a, **k): raise RuntimeError("past_egress_gate")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    # Should NOT raise LocalOnlyError; should reach urllib (then our marker)
+    with pytest.raises(RuntimeError, match="past_egress_gate"):
+        helpers.http_get("https://example.com/path")

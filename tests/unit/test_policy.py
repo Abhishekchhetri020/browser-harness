@@ -111,6 +111,21 @@ def test_policy_auto_invalidates_on_mtime_change(tmp_path, monkeypatch):
     assert _policy.http_get_cross_origin_allowed("original.example") is False
 
 
+def test_policy_picks_up_newly_created_file(tmp_path, monkeypatch):
+    """P1-3 (Hermes audit): when no policy existed at first load, creating
+    one later should still be auto-detected on next query."""
+    monkeypatch.setenv("BH_POLICY_FILE", str(tmp_path / "policy.toml"))
+    _policy.reload_policy()
+    assert _policy.policy_path() is None
+    assert _policy.http_get_cross_origin_allowed("api.example.com") is False
+    # Now CREATE the policy file
+    (tmp_path / "policy.toml").write_text(
+        '[http_get]\nallow_cross_origin_to = ["api.example.com"]\n'
+    )
+    # Without explicit reload, next query should auto-pick-up the new file
+    assert _policy.http_get_cross_origin_allowed("api.example.com") is True
+
+
 def test_malformed_toml_falls_through_to_defaults(tmp_path, monkeypatch, capsys):
     p = tmp_path / "broken.toml"
     p.write_text("this is not = valid toml [")

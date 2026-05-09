@@ -220,7 +220,9 @@ def t_current_tab():
 
 @tool(
     "switch_tab",
-    "Switch to a tab by URL substring or title substring or exact ID.",
+    "Activate the tab with the given CDP targetId (the 'targetId' field of "
+    "list_tabs / current_tab). Pass the dict from those calls or the bare ID "
+    "string. URL/title substring matching is NOT supported here — list_tabs first.",
     {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
 )
 def t_switch_tab(target: str):
@@ -280,7 +282,11 @@ def t_upload_file(selector: str, path: str):
 
 @tool(
     "http_get",
-    "Fetch a URL via the daemon (uses session cookies). Returns text body.",
+    "Pure-HTTP fetch — does NOT go through the browser, so it does NOT carry "
+    "the user's session cookies. Uses urllib (or fetch-use proxy if "
+    "BROWSER_USE_API_KEY is set and BH_LOCAL_ONLY is not). Cross-origin "
+    "calls from the page's origin are blocked unless allowlisted in "
+    "bh-policy.toml [http_get] allow_cross_origin_to. Returns text body.",
     {"type": "object", "properties": {
         "url": {"type": "string"}, "timeout": {"type": "number"},
     }, "required": ["url"]},
@@ -315,6 +321,112 @@ def t_network_requests(last_seconds: float = 30.0, limit: int = 100):
 def t_console_logs(last_seconds: float = 30.0, limit: int = 100):
     from .observation import console_logs
     return _ok({"logs": console_logs(last_seconds=last_seconds, limit=limit)})
+
+
+# --- v0.4: shadow cache + auto-codify + skill registry + multi-browser + egress ---
+
+
+@tool(
+    "replay_skill",
+    "Re-run a previously recorded (host,intent) trace deterministically — zero "
+    "LLM calls for navigation. Returns {ok, completed_steps, total_steps, "
+    "failure, elapsed}. Use list_traces first to see what's been learned.",
+    {"type": "object", "properties": {
+        "host": {"type": "string"}, "intent": {"type": "string"},
+    }, "required": ["host", "intent"]},
+)
+def t_replay_skill(host: str, intent: str):
+    from . import helpers as H
+    return _ok(H.replay_skill(host, intent))
+
+
+@tool(
+    "list_traces",
+    "Enumerate recorded traces for one host or all hosts. Returns list of "
+    "{host, intent, success_count, last_used_at, step_count}.",
+    {"type": "object", "properties": {"host": {"type": "string"}}},
+)
+def t_list_traces(host: str = None):
+    from . import helpers as H
+    return _ok({"traces": H.list_traces(host=host)})
+
+
+@tool(
+    "list_skills",
+    "Enumerate codified skills under agent-workspace/domain-skills/ (both "
+    "auto-codified .py and hand-authored .md). Returns list with metadata.",
+)
+def t_list_skills():
+    from . import helpers as H
+    return _ok({"skills": H.list_skills()})
+
+
+@tool(
+    "validate_skill",
+    "Run pre-publish validation on a skill (frontmatter present, ast.parse, "
+    "18-pattern secret scan). Returns {ok, errors, warnings, frontmatter}.",
+    {"type": "object", "properties": {
+        "host": {"type": "string"}, "intent": {"type": "string"},
+    }, "required": ["host", "intent"]},
+)
+def t_validate_skill(host: str, intent: str):
+    from . import helpers as H
+    return _ok(H.validate_skill(host, intent))
+
+
+@tool(
+    "publish_skill",
+    "Publish a packaged skill to the configured registry (BH_SKILLS_REGISTRY "
+    "or [skills] registry in bh-policy.toml). Defaults to dry_run=True. With "
+    "dry_run=False, requires gh CLI + push access to the registry repo.",
+    {"type": "object", "properties": {
+        "host": {"type": "string"}, "intent": {"type": "string"},
+        "dry_run": {"type": "boolean"},
+    }, "required": ["host", "intent"]},
+)
+def t_publish_skill(host: str, intent: str, dry_run: bool = True):
+    from . import helpers as H
+    return _ok(H.publish_skill(host, intent, dry_run=dry_run))
+
+
+@tool(
+    "detect_browsers",
+    "Enumerate Chromium variants installed on this machine (Chrome, Brave, "
+    "Edge, Arc, Chromium, etc.). Returns {name: {binary, profile, installed}}.",
+)
+def t_detect_browsers():
+    from . import helpers as H
+    return _ok({"browsers": H.detect_browsers()})
+
+
+@tool(
+    "launch_browser",
+    "Spawn a fresh Chromium-variant instance with --remote-debugging-port. "
+    "Returns {pid, port, name, binary, profile_dir, cdp_url, warning?}. Use "
+    "fresh_profile=True to avoid the default-profile single-instance lock.",
+    {"type": "object", "properties": {
+        "name": {"type": "string"},
+        "port": {"type": "integer"},
+        "headless": {"type": "boolean"},
+        "fresh_profile": {"type": "boolean"},
+    }, "required": ["name"]},
+)
+def t_launch_browser(name: str, port: int = None, headless: bool = False,
+                     fresh_profile: bool = False):
+    from . import helpers as H
+    return _ok(H.launch_browser(name, port=port, headless=headless,
+                                fresh_profile=fresh_profile))
+
+
+@tool(
+    "is_local_only",
+    "Returns whether BH_LOCAL_ONLY=1 (or [network] local_only = true in "
+    "bh-policy.toml) is currently in effect — i.e., harness-initiated egress "
+    "to non-page hosts is blocked.",
+)
+def t_is_local_only():
+    from . import helpers as H
+    return _ok({"local_only": H.is_local_only()})
 
 
 # --- meta ---

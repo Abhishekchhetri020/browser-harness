@@ -1,8 +1,10 @@
 """Auto-codification: promote a successful trace into a committable .py skill.
 
-After a trace's success_count crosses CODIFY_THRESHOLD (default 3), the next
-successful replay calls auto_codify_if_ready() which generates a deterministic
-Python skill at agent-workspace/domain-skills/<host>/<intent>.py.
+After a trace's success_count crosses CODIFY_THRESHOLD (default 3 — note
+this counts the initial autotrace recording, so the trigger is 1 record +
+2 replays, not 3 separate replays), the next successful replay calls
+auto_codify_if_ready() which generates a deterministic Python skill at
+agent-workspace/domain-skills/<host>/<intent>.py.
 
 The generated skill is *literal replay* — every recorded step becomes one
 Python call with the recorded args. The user can then hand-edit to add
@@ -69,6 +71,9 @@ def codify_trace(host, intent, *, force=False):
     Writes to <workspace>/domain-skills/<host>/<intent>.py.
     Returns {ok, path, reason, fn_count, step_count}.
     Will not overwrite an existing .py unless force=True."""
+    # P2-2 (Hermes audit): host validation matches _trace's regex
+    from . import _trace
+    _trace._validate_host_intent(host, intent)
     _safe_intent_for_filename(intent)
     trace_path = _learn_dir() / host / f"{intent}.json"
     if not trace_path.exists():

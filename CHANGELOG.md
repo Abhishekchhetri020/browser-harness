@@ -1,5 +1,91 @@
 # Changelog
 
+## [0.4.1] — 2026-05-09 (Hermes audit response)
+
+A **3-hour patch release** addressing every P0/P1 finding from an
+independent audit by Hermes (peer AI on the same machine). Hermes's audit
+verdict on v0.4.0: "use B for Abhishek's school ERP work, but treat it as
+a strong private fork, not a truthy upstream release ... ship patches first
+before public claims." This release ships those patches.
+
+171/171 unit tests green (160 prior + 11 new regression tests for the
+Hermes findings).
+
+### P0 fixes — real correctness/safety bugs
+
+- **`BH_LOCAL_ONLY=1` now actually blocks `http_get` cross-origin egress,
+  not just the fetch-use proxy fallback.** Hermes's specific repro: under
+  local-only with `page_host=None` (about:blank or no page attached), the
+  existing security block was a no-op and `urllib.request.urlopen` ran.
+  Fixed: local-only gate runs BEFORE the security check, refuses unless
+  same-origin OR allowlisted in `[http_get] allow_cross_origin_to`. New
+  audit event `http_get_local_only_blocked`.
+- **`package_skill` now scans `trace.json` step args/kwargs for secrets**
+  using the same 19-pattern set as `validate_skill`. Previously a password
+  typed via `type_text("MyP@ssw0rd")` or `fill_input(..., "<otp>")` could
+  publish in `trace.json` even when the generated `skill.py` passed
+  validation.
+
+### P1 fixes — credibility / consistency
+
+- **Secret scanner expanded from 18 → 19 patterns** (added Stripe
+  `sk_live_/pk_live_/rk_live_`). The v0.4.0 changelog claimed 19; actual
+  count was 18. Honesty restored.
+- **`publish_skill` docstring no longer claims to fork.** It does
+  `gh repo clone` + push to origin + `gh pr create` — works only when the
+  caller has push access to the registry repo. Docstring now says so
+  explicitly.
+- **Policy mtime auto-invalidation now also picks up newly created policy
+  files.** Previously only existing files were re-checked on mtime drift;
+  a freshly-written `bh-policy.toml` mid-process required an explicit
+  `reload_policy()` call.
+- **MCP `switch_tab` description corrected.** The tool only accepts a
+  raw `targetId`, not URL/title substrings — docs now match behavior.
+- **MCP `http_get` description corrected.** Says "pure HTTP, does NOT
+  carry session cookies" — was previously implying the opposite.
+- **MCP server now exposes the v0.4 surface.** Eight new tools registered:
+  `replay_skill`, `list_traces`, `list_skills`, `validate_skill`,
+  `publish_skill`, `detect_browsers`, `launch_browser`, `is_local_only`.
+  MCP clients now have parity with the `browser-harness -c` surface.
+- **"After 3 successful replays" wording corrected.** The trigger is
+  3 successful runs total — 1 record + 2 replays — not 3 separate replays.
+  Docstrings in `_trace.py`, `_codify.py`, and `_skills.py` updated.
+
+### P2 fixes — hardening
+
+- **`kill_browser(pid)` now refuses unowned PIDs unless `force=True`.**
+  Previously sent `SIGTERM` to any pid passed in; could have killed
+  unrelated local processes.
+- **`host`/`intent` now validated against strict regexes before any
+  filesystem path is built.** Closes a path-traversal hole where
+  `host="../../etc"` would have written outside `learn/` or
+  `domain-skills/`. `_validate_host_intent()` runs in `Recorder.__init__`,
+  `autotrace.__init__`, `replay_skill`, and `codify_trace`.
+
+### Known limitations remaining (deferred to v0.5.0)
+
+- `_extract_frontmatter` is still a line-based parser, not real YAML.
+- `find_free_port` TOCTOU race documented but not fully closed.
+- `_safe_jsonable` still falls back to `repr()` for unknown arg types.
+- Generated codified skills still trust trace `fn` names — corrupt traces
+  could produce invalid Python.
+- Sandbox-replay CI job in the registry template is still a placeholder
+  (`if: false`) until a real sandbox harness is built.
+- The set_select / wait_for_load(auto_handle_dialogs) tests remain
+  synthetic (mock dialog/widget). Real-browser integration tests for
+  these are deferred.
+
+### Hermes audit cost reference
+
+Hermes's audit consumed ~3.5M input tokens across the main agent + two
+delegated subagents, plus ~45–60 minutes wall-clock. Findings: 3 P0, 7 P1,
+4 P2, plus 6 counter-findings (places where upstream A is better than B).
+Spot-check of v0.4.0's self-audit claims: 8 of 9 verified true; 1 (the
+"19 patterns" claim) was false — fixed in this release.
+
+Audit document: `~/.mempalace/audits/browser-harness-comparison-2026-05-09.md`
+MemPalace drawer: `wing_user/browser-harness-comparison-2026-05-09`
+
 ## [0.4.0] — 2026-05-09
 
 A single-day push that materially shipped the five strategic wedges from the

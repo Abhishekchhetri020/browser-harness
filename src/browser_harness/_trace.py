@@ -1,14 +1,28 @@
 """Per-user shadow cache: record successful agent flows, replay them deterministically.
 
-The first time an agent solves a (host, intent) flow, autotrace() captures every
-instrumented primitive call. The second time, replay_skill() runs the same calls
-without LLM involvement. After 3 successful replays, the trace is a candidate
-for codification into a .py skill (Sprint 3).
+After the first successful run + 2 replays (default), the trace is a
+candidate for codification into a .py skill (Sprint 3 / _codify.py).
+Note: the threshold counts the initial recording — so 1 record + 2 replays
+is the codification trigger, not 3 separate replays.
 
 Storage: ~/.browser-harness/learn/<host>/<intent>.json"""
-import functools, json, os, threading, time
+import functools, json, os, re, threading, time
 from datetime import datetime, timezone
 from pathlib import Path
+
+# P2-2 (Hermes audit): guard against path-traversal via untrusted host/intent.
+# Both come from autotrace() arguments; if those are ever supplied from
+# an external source (skill PR, agent prompt), `host="../../etc"` would
+# write outside the learn dir. Validate at the IPC boundary.
+_SAFE_HOST = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9.\-_]{0,253}$")
+_SAFE_INTENT = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
+
+
+def _validate_host_intent(host, intent):
+    if not isinstance(host, str) or not _SAFE_HOST.match(host):
+        raise ValueError(f"host {host!r} must be a hostname-safe string [a-zA-Z0-9.\\-_]")
+    if not isinstance(intent, str) or not _SAFE_INTENT.match(intent):
+        raise ValueError(f"intent {intent!r} must be a Python-identifier-safe slug [a-z][a-z0-9_]*")
 
 
 def _learn_dir():
@@ -33,6 +47,7 @@ def _safe_jsonable(x):
 
 class Recorder:
     def __init__(self, host, intent):
+        _validate_host_intent(host, intent)
         self.host = host
         self.intent = intent
         self.steps = []
@@ -79,6 +94,9 @@ class autotrace:
         # → ~/.browser-harness/learn/example.com/visit_homepage.json
     """
     def __init__(self, host, intent):
+        # P2-2 (Hermes audit): fail fast — don't wait for __enter__ to surface
+        # an invalid host/intent.
+        _validate_host_intent(host, intent)
         self.host = host
         self.intent = intent
         self._prev = None
@@ -161,6 +179,7 @@ def replay_skill(host, intent, helpers_module=None):
       {ok: bool, completed_steps: int, total_steps: int, failure: str|None,
        host, intent, elapsed: float}.
     helpers_module: defaults to importing browser_harness.helpers."""
+    _validate_host_intent(host, intent)
     path = _learn_dir() / host / f"{intent}.json"
     if not path.exists():
         return {"ok": False, "completed_steps": 0, "total_steps": 0,

@@ -243,6 +243,36 @@ def test_replay_skill_corrupt_trace_json(tmp_path, monkeypatch):
     assert result["failure"].startswith("trace_unreadable")
 
 
+# --- v0.4.1: Hermes audit fixes ---
+
+def test_host_validation_rejects_path_traversal(tmp_path, monkeypatch):
+    """P2-2 (Hermes audit): host/intent must be sanitized before path use."""
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="hostname-safe"):
+        _trace.Recorder("../../etc/passwd", "demo")
+    with pytest.raises(ValueError, match="hostname-safe"):
+        _trace.autotrace("/etc/passwd", "demo")  # constructor validates via Recorder
+        # Above won't raise — autotrace.__init__ doesn't call Recorder
+    # autotrace itself defers to Recorder on __enter__, so check that path too:
+    with pytest.raises(ValueError, match="hostname-safe"):
+        with _trace.autotrace("../sneaky", "demo"):
+            pass
+
+
+def test_intent_validation_rejects_uppercase(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="Python-identifier-safe"):
+        _trace.Recorder("good.host", "BadIntent")
+    with pytest.raises(ValueError, match="Python-identifier-safe"):
+        _trace.Recorder("good.host", "intent-with-dashes")
+
+
+def test_replay_skill_validates_host_intent(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    with pytest.raises(ValueError):
+        _trace.replay_skill("../escape", "demo", helpers_module=types.ModuleType("x"))
+
+
 def test_autotrace_nested_restores_outer_recorder(tmp_path, monkeypatch):
     """An inner autotrace replaces the outer recorder; on exit the outer must be restored."""
     monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))

@@ -83,7 +83,8 @@ def reload_policy():
 
 def _policy():
     """Lazy load + mtime-based invalidation. If the policy file on disk has
-    been edited since we cached it, transparently reload."""
+    been edited since we cached it — OR if no policy was loaded but one has
+    since been CREATED on disk — transparently reload."""
     global _cached
     if _cached is None:
         reload_policy()
@@ -95,6 +96,14 @@ def _policy():
             if current_mtime != _cached_mtime:
                 reload_policy()
         except Exception: pass
+    elif _cached_path is None:
+        # P1-3 (Hermes audit): we previously had no policy file. Check if one
+        # has been created since (e.g., user wrote ./bh-policy.toml after
+        # the daemon started). Cheap probe — just stat the candidate paths.
+        for path in _candidate_paths():
+            if path.is_file():
+                reload_policy()
+                break
     return _cached or {}
 
 

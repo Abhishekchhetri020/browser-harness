@@ -3,7 +3,8 @@
 Bridges Layer 2 (per-user codified .py) to Layer 3 (cross-user public registry).
 
 Workflow:
-  1. After 3 successful replays, _codify auto-promotes a trace to
+  1. After 3 successful runs (1 record + 2 replays at default threshold),
+     _codify auto-promotes a trace to
      agent-workspace/domain-skills/<host>/<intent>.py (Sprint 3).
   2. User runs `browser-harness -c "publish_skill('<host>', '<intent>')"`
      which validates, sanitizes user-paths, packages, and either:
@@ -73,6 +74,7 @@ SECRET_PATTERNS = [
     (re.compile(r'-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+)?PRIVATE\s+KEY-----'), "Private key block"),
     (re.compile(r'fill_input\s*\(\s*["\'](?:#|\.)?(?:password|passwd|pwd|pass|secret|otp|2fa)[^"\']*["\']\s*,\s*["\'][^"\']{4,}["\']'), "fill_input with literal secret value"),
     (re.compile(r'\bSK[a-f0-9]{32}\b'), "Twilio API key"),
+    (re.compile(r'\b(?:sk|pk|rk)_(?:live|test)_[a-zA-Z0-9]{24,}'), "Stripe API key"),
 ]
 
 
@@ -213,6 +215,18 @@ def package_skill(host, intent, *, output_dir=None):
             trace_data.pop("codified_path", None)
             if "source_trace" in trace_data:
                 trace_data["source_trace"] = trace_data["source_trace"].replace(home, "~")
+            # P0-2 (Hermes audit): trace step args/kwargs can carry secrets
+            # (e.g. fill_input password values, type_text passphrases). The
+            # validate_skill scanner only sees skill.py, not trace.json. Run
+            # the same SECRET_PATTERNS over a flattened JSON dump of the
+            # trace before letting it leave this machine.
+            trace_blob = json.dumps(trace_data, default=str)
+            for pat, label in SECRET_PATTERNS:
+                if pat.search(trace_blob):
+                    return {"ok": False, "errors": [f"trace.json contains potential secret ({label}) — refusing to publish"],
+                            "warnings": val["warnings"], "package_dir": None, "manifest": None}
+        except json.JSONDecodeError:
+            trace_data = None
         except Exception:
             trace_data = None
 
@@ -249,8 +263,12 @@ def publish_skill(host, intent, *, registry_repo=None, dry_run=True, branch=None
     """Publish a packaged skill to the registry repo.
     Defaults to dry_run=True — prints manual steps without touching git/network.
 
-    With dry_run=False, requires `gh` CLI installed and authenticated. Forks
-    (if needed), branches, copies package files, commits, pushes, opens PR.
+    With dry_run=False, requires `gh` CLI installed and authenticated AND that
+    you have push access to the registry repo (or its default branch is
+    permissive). The function does NOT call `gh repo fork` — it does
+    `gh repo clone <repo>` then pushes a branch back to the same origin and
+    opens a PR. If you lack push access, fork the registry manually first
+    and pass the fork as `registry_repo`.
 
     Returns {ok, dry_run, package_dir, manifest, instructions|pr_url, errors}.
     """

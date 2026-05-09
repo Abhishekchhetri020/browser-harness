@@ -159,13 +159,20 @@ def _cleanup_owned_browsers():
 atexit.register(_cleanup_owned_browsers)
 
 
-def kill_browser(pid, *, timeout=2.0):
+def kill_browser(pid, *, timeout=2.0, force=False):
     """Terminate a launch_browser-spawned Chromium PID. Returns True if the
-    process actually went away within timeout, False otherwise. Idempotent."""
+    process actually went away within timeout, False otherwise. Idempotent.
+
+    P2-1 (Hermes audit): refuses to kill PIDs this process didn't spawn via
+    launch_browser, unless force=True is passed. Prevents accidental SIGTERM
+    of unrelated local processes if the caller passes a wrong PID."""
+    if pid not in _OWNED_PIDS and not force:
+        return False
     import time
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
+        if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
         return True
     except Exception:
         return False

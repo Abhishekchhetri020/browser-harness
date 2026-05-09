@@ -69,11 +69,23 @@ def test_launch_browser_rejects_unknown_name():
         _browsers.launch_browser("netscape")
 
 
-def test_kill_browser_returns_true_for_dead_pid():
-    """kill_browser of a non-existent PID is idempotent — returns True."""
-    # PID 1 exists but we can't kill it; use a hopefully-dead high PID
+def test_kill_browser_refuses_unowned_pid_without_force():
+    """P2-1 (Hermes audit): kill_browser must not SIGTERM PIDs we didn't spawn."""
+    _browsers._OWNED_PIDS.clear()
     fake_pid = 99999999
+    # Not in _OWNED_PIDS → refuse
+    assert _browsers.kill_browser(fake_pid, timeout=0.1) is False
+    # With force=True it proceeds (and the dead pid is treated as success)
+    assert _browsers.kill_browser(fake_pid, timeout=0.1, force=True) is True
+
+
+def test_kill_browser_owned_pid_proceeds():
+    _browsers._OWNED_PIDS.clear()
+    fake_pid = 99999998
+    _browsers._OWNED_PIDS.append(fake_pid)
+    # PID doesn't exist → returns True (idempotent), removes from owned list
     assert _browsers.kill_browser(fake_pid, timeout=0.1) is True
+    assert fake_pid not in _browsers._OWNED_PIDS
 
 
 def test_owned_pids_tracked_after_launch(monkeypatch):

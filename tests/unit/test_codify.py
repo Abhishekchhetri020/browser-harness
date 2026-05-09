@@ -76,7 +76,9 @@ def test_codify_skips_when_skill_exists_without_force(tmp_path, monkeypatch):
 
 
 def test_codify_rejects_invalid_intent():
-    with pytest.raises(ValueError, match="must be lowercase"):
+    # Both validators raise ValueError on invalid intent; v0.4.1 _trace's
+    # validator runs first with "Python-identifier-safe" message.
+    with pytest.raises(ValueError, match="(must be lowercase|Python-identifier-safe)"):
         _codify.codify_trace("h.test", "Not-A-Valid Intent!")
 
 

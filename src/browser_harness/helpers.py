@@ -692,6 +692,25 @@ def http_get(url, headers=None, timeout=20.0):
     detection, residential proxies, retries). Falls back to local urllib otherwise."""
     req_host = urlparse(url).hostname
     page_host = _live_page_host()
+    # P0-1 (Hermes audit): local-only mode must gate egress BEFORE the
+    # security-error path (which only fires when page_host is known).
+    # Hermes's specific finding: with BH_LOCAL_ONLY=1 AND page_host=None
+    # (about:blank or no page attached), the security block was a no-op
+    # and urllib ran. Now under local-only:
+    #   - same-origin to page_host: allowed (continuation of user nav)
+    #   - cross-origin OR page_host unknown: refused unless allowlisted
+    from . import _egress
+    if _egress.is_local_only() and not os.environ.get("BH_ALLOW_CROSS_ORIGIN_FETCH"):
+        from . import _policy
+        same_origin = page_host is not None and (req_host or "").lower() == page_host.lower()
+        allowlisted = _policy.http_get_cross_origin_allowed(req_host)
+        if not (same_origin or allowlisted):
+            audit("http_get_local_only_blocked", url=url, page_origin=page_host, target_host=req_host)
+            raise _egress.LocalOnlyError(
+                f"http_get to {req_host} from page {page_host or '(unknown)'}",
+                hint="local-only mode forbids harness-initiated egress beyond same-origin and policy allowlist",
+            )
+
     if page_host is None:
         audit("http_get", url=url, page_origin=None, page_origin_unknown=True, cross_origin=None)
     else:

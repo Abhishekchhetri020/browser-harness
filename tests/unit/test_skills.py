@@ -318,6 +318,57 @@ notes: see KB:topic-42 for details
     assert fm["notes"] == "see KB:topic-42 for details"
 
 
+# --- v0.4.1: Hermes audit fixes ---
+
+def test_secret_count_is_19(tmp_path, monkeypatch):
+    """P1-1 (Hermes audit): CHANGELOG claimed 19 patterns; was actually 18.
+    v0.4.1 adds Stripe to round to a truthful 19."""
+    assert len(_skills.SECRET_PATTERNS) == 19
+
+
+def test_secret_scanner_blocks_stripe_key(tmp_path, monkeypatch):
+    # Runtime-assembled fixture — string concat happens at test time, so the
+    # source file doesn't contain the literal pattern (which would trip
+    # GitHub's push-protection scanner).
+    stripe_fixture = "sk" + "_live_" + "4eC39HqLyjWDarjtT1zdp7dc"  # noqa: assembled secret-shaped literal
+    bad = SAMPLE_SKILL_SRC + f'\nKEY = "{stripe_fixture}"\n'
+    ws = _seed_workspace(tmp_path, src=bad)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("Stripe" in e for e in val["errors"])
+
+
+def test_package_skill_blocks_secret_in_trace_args(tmp_path, monkeypatch):
+    """P0-2 (Hermes audit): trace.json args were not scanned. A password typed
+    via type_text/fill_input would publish in trace.json even when skill.py
+    passed validation."""
+    ws = _seed_workspace(tmp_path)
+    learn = tmp_path / "learn"; learn.mkdir()
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    # Trace contains a Stripe-shaped key in step args — must be caught
+    stripe_fixture = "sk" + "_live_" + "4eC39HqLyjWDarjtT1zdp7dc"  # noqa
+    (learn / "example.com").mkdir()
+    (learn / "example.com" / "visit_homepage.json").write_text(json.dumps({
+        "version": 1, "host": "example.com", "intent": "visit_homepage",
+        "success_count": 4,
+        "steps": [
+            {"i": 0, "fn": "fill_input", "args": ["#api_key_field", stripe_fixture], "kwargs": {}},
+        ],
+    }))
+    pkg = _skills.package_skill("example.com", "visit_homepage", output_dir=tmp_path / "pkg3")
+    assert pkg["ok"] is False
+    assert any("trace.json" in e and ("Stripe" in e or "secret" in e.lower()) for e in pkg["errors"])
+
+
+def test_publish_skill_docstring_no_longer_claims_fork():
+    """P1-2 (Hermes audit): docstring overstated 'forks (if needed)'.
+    v0.4.1 says what it actually does."""
+    doc = _skills.publish_skill.__doc__ or ""
+    assert "does NOT call `gh repo fork`" in doc or "does NOT" in doc and "fork" in doc
+
+
 def test_secret_scanner_blocks_private_key_block(tmp_path, monkeypatch):
     bad_src = SAMPLE_SKILL_SRC + '\nKEY = """-----BEGIN PRIVATE KEY-----\\nABC...\\n-----END PRIVATE KEY-----"""\n'
     ws = _seed_workspace(tmp_path, src=bad_src)
