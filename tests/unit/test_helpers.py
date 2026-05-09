@@ -110,7 +110,7 @@ def test_fill_input_raises_when_element_not_found():
     def fake_js(expr, **kwargs):
         return False  # element not found
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_js):
         with pytest.raises(RuntimeError, match="element not found"):
             helpers.fill_input("#missing", "hello")
 
@@ -176,7 +176,7 @@ def test_wait_for_element_returns_true_when_found_immediately():
     def fake_js(expr, **kwargs):
         return True
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_js):
         assert helpers.wait_for_element("#target", timeout=2.0) is True
 
 
@@ -184,7 +184,7 @@ def test_wait_for_element_returns_false_on_timeout():
     def fake_js(expr, **kwargs):
         return False
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js), \
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_js), \
          patch("browser_harness.helpers.time") as mock_time:
         # simulate time advancing past the deadline immediately
         start = time.time()
@@ -200,7 +200,7 @@ def test_wait_for_element_visible_uses_check_visibility():
         js_exprs.append(expr)
         return True
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_js):
         helpers.wait_for_element("#btn", visible=True)
 
     # Prefers checkVisibility (walks ancestor chain) with a computed-style
@@ -218,7 +218,7 @@ def test_wait_for_element_non_visible_uses_simple_check():
         js_exprs.append(expr)
         return True
 
-    with patch("browser_harness.helpers.js", side_effect=fake_js):
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_js):
         helpers.wait_for_element("#btn", visible=False)
 
     assert any("querySelector" in e and "offsetParent" not in e for e in js_exprs)
@@ -355,3 +355,86 @@ def test_wait_for_network_idle_filters_events_to_active_session():
         "session filter, the background rWS/lF pair would have updated "
         "last_activity and prevented the idle window from elapsing."
     )
+
+
+# --- set_select (Q3) ---
+
+def test_set_select_native_value():
+    seen = {}
+    def fake_eval(expr, **kwargs):
+        seen["expr"] = expr
+        return {"ok": True, "value": "1", "selectedText": "Comm", "visibleText": None, "widget": "native"}
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_eval):
+        out = helpers.set_select("#dropdown", value="1")
+    assert out == {"ok": True, "value": "1", "selectedText": "Comm", "visibleText": None, "widget": "native"}
+    assert "#dropdown" in seen["expr"]
+    assert '"kind": "value"' in seen["expr"]
+    assert '"val": "1"' in seen["expr"]
+    assert "select2-container" in seen["expr"]
+    assert "selectpicker" in seen["expr"]
+
+
+def test_set_select_raises_on_unknown_option():
+    def fake_eval(expr, **kwargs):
+        return {"ok": False, "error": "no_match"}
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_eval):
+        with pytest.raises(ValueError, match="no_match"):
+            helpers.set_select("#dropdown", label="Nope")
+
+
+def test_set_select_rejects_zero_or_multiple_criteria():
+    with pytest.raises(ValueError, match="exactly one"):
+        helpers.set_select("#x")
+    with pytest.raises(ValueError, match="exactly one"):
+        helpers.set_select("#x", value="1", label="One")
+
+
+# --- verify_action (Q4) ---
+
+def test_verify_action_url_change():
+    urls = ["http://example.com/before", "http://example.com/after"]
+    call_count = [0]
+    def fake_runtime_evaluate(expr, **kwargs):
+        if "location.href" in expr:
+            idx = min(call_count[0], len(urls) - 1)
+            call_count[0] += 1
+            return urls[idx]
+        return ""
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_runtime_evaluate), \
+         patch("browser_harness.helpers.time") as mock_time:
+        mock_time.time.side_effect = [0.0, 0.0, 0.5, 1.0]
+        mock_time.sleep = lambda _: None
+        result = helpers.verify_action(lambda: None, expect_url_change=True, timeout=5.0)
+    assert result["url_changed"] is True
+    assert result["ok"] is True
+    assert result["expectations"]["url_change"] is True
+
+
+def test_verify_action_action_exception_propagates():
+    def exploding_action():
+        raise ValueError("boom")
+    def fake_runtime_evaluate(expr, **kwargs):
+        return "http://example.com/page" if "location.href" in expr else ""
+    with patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_runtime_evaluate), \
+         patch("browser_harness.helpers.time") as mock_time:
+        mock_time.time.side_effect = [0.0, 0.0, 0.5, 100.0]
+        mock_time.sleep = lambda _: None
+        result = helpers.verify_action(exploding_action, timeout=0.0)
+    assert result["action_error"] is not None
+    assert "ValueError" in result["action_error"]
+    assert result["ok"] is False
+
+
+# --- page_info session_signals (Q5) ---
+
+def test_page_info_includes_session_signals():
+    base_info = '{"url":"https://example.com","title":"Dashboard","w":1280,"h":800,"sx":0,"sy":0,"pw":1280,"ph":800}'
+    signals = '{"header_text":"Teacher Dashboard","role_badge":"Teacher","account_text":"John Doe"}'
+    responses = iter([base_info, signals])
+    with patch("browser_harness.helpers._send", side_effect=lambda req: {}), \
+         patch("browser_harness.helpers._runtime_evaluate", side_effect=lambda *a, **kw: next(responses)):
+        result = helpers.page_info(refs=False)
+    assert "session_signals" in result
+    assert result["session_signals"]["header_text"] == "Teacher Dashboard"
+    assert result["session_signals"]["role_badge"] == "Teacher"
+    assert result["session_signals"]["account_text"] == "John Doe"

@@ -215,6 +215,23 @@ def page_info(refs=True, console=False, screenshot=False, max_nodes=200):
         return {"dialog": dialog}
     expression = "JSON.stringify({url:location.href,title:document.title,w:innerWidth,h:innerHeight,sx:scrollX,sy:scrollY,pw:document.documentElement.scrollWidth,ph:document.documentElement.scrollHeight})"
     out = json.loads(_runtime_evaluate(expression))
+    # Lightweight session signals (best-effort, never raises) — header_text, breadcrumb, role_badge, account_text
+    try:
+        sig = _runtime_evaluate("""(() => {
+            const out = {};
+            const top = document.querySelector('header, .header, .top-bar, .navbar, nav.topbar, [role=banner]');
+            if (top) out.header_text = (top.innerText || '').trim().slice(0, 200);
+            const bc = document.querySelector('.breadcrumb, [aria-label=breadcrumb], nav[aria-label*=readcrumb]');
+            if (bc) out.breadcrumb = (bc.innerText || '').trim().slice(0, 200);
+            const role = document.querySelector('.user-role, .role-badge, [data-role], [class*=role-name]');
+            if (role) out.role_badge = (role.innerText || '').trim().slice(0, 100);
+            const acct = document.querySelector('.user-info, .account-name, .profile-name, .user-name, .username, [class*=user-info]');
+            if (acct) out.account_text = (acct.innerText || '').trim().slice(0, 200);
+            return JSON.stringify(out);
+        })()""")
+        if sig: out["session_signals"] = json.loads(sig)
+    except Exception:
+        pass
     if refs:
         from . import snapshot
         try: out["refs"] = snapshot.accessibility_snapshot(max_nodes=max_nodes)
@@ -236,7 +253,7 @@ def click_at_xy(x, y, button="left", clicks=1):
         global _debug_click_counter
         try:
             from PIL import Image, ImageDraw
-            dpr = js("window.devicePixelRatio") or 1
+            dpr = _runtime_evaluate("window.devicePixelRatio") or 1
             path = capture_screenshot(str(ipc._TMP / f"debug_click_{_debug_click_counter}.png"))
             img = Image.open(path)
             draw = ImageDraw.Draw(img)
@@ -402,11 +419,24 @@ def iframe_target(url_substr):
 def wait(seconds=1.0):
     time.sleep(seconds)
 
-def wait_for_load(timeout=15.0):
-    """Poll document.readyState == 'complete' or timeout."""
+def wait_for_load(timeout=15.0, auto_handle_dialogs=None):
+    """Poll document.readyState == 'complete' or timeout.
+
+    auto_handle_dialogs: None (default — leave dialogs alone), "accept", or "cancel".
+    When set, before each poll iteration, check `_send({"meta": "pending_dialog"})`.
+    If a native dialog (alert/confirm/prompt/beforeunload) is open, dispatch
+    `cdp("Page.handleJavaScriptDialog", accept=<bool>)` so the page's JS thread
+    can resume. Otherwise the dialog will block document.readyState polling
+    indefinitely (the harness's well-known foot-gun for confirm-on-submit forms)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if js("document.readyState") == "complete": return True
+        if auto_handle_dialogs in ("accept", "cancel"):
+            try:
+                if _send({"meta": "pending_dialog"}).get("dialog"):
+                    cdp("Page.handleJavaScriptDialog", accept=(auto_handle_dialogs == "accept"))
+            except Exception:
+                pass  # best-effort — never let auto-dismissal crash the wait
+        if _runtime_evaluate("document.readyState") == "complete": return True
         time.sleep(0.3)
     return False
 
@@ -436,7 +466,7 @@ def wait_for_element(selector, timeout=10.0, visible=False):
         check = f"!!document.querySelector({json.dumps(selector)})"
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if js(check): return True
+        if _runtime_evaluate(check): return True
         time.sleep(0.3)
     return False
 
@@ -506,6 +536,47 @@ def _js_is_sensitive(expression):
     return any(h != page_host.lower() for h in fetch_hosts)
 
 
+def verify_action(action, *, expect_url_change=False, expect_url_substring=None,
+                  expect_notice_substring=None, expect_no_notice_substring=None,
+                  timeout=10.0, poll_interval=0.4):
+    """Run `action` (a callable), then poll the page for the expected outcome.
+
+    Returns a dict {ok, url_before, url_after, url_changed, notice, elapsed,
+    action_error, expectations}. expectations maps each check (url_change,
+    url_substring, notice_substring, no_notice_substring) to True/False or
+    None when not requested. ok is True iff every requested expectation is
+    True and the action didn't raise."""
+    _NOTICE_JS = ("(()=>{const els=[...document.querySelectorAll("
+        "'.alert, .toast, .notification, .swal2-popup, [role=alert]')]"
+        ".filter(e=>e.offsetParent!==null);"
+        "return els.map(e=>(e.innerText||'').trim()).filter(Boolean).join(' | ');})()")
+    url_before = _runtime_evaluate("location.href") or ""
+    start = time.time()
+    action_err = None
+    try:
+        action()
+    except Exception as e:
+        action_err = repr(e)
+    deadline = start + timeout
+    while True:
+        url_after = _runtime_evaluate("location.href") or ""
+        notice_text = _runtime_evaluate(_NOTICE_JS) or ""
+        url_changed = url_before != url_after
+        exp = {
+            "url_change": url_changed if expect_url_change else None,
+            "url_substring": (expect_url_substring in url_after) if expect_url_substring else None,
+            "notice_substring": (expect_notice_substring.lower() in notice_text.lower()) if expect_notice_substring else None,
+            "no_notice_substring": (expect_no_notice_substring.lower() not in notice_text.lower()) if expect_no_notice_substring else None,
+        }
+        all_ok = all(v for v in exp.values() if v is not None) and not action_err
+        if all_ok or time.time() >= deadline:
+            return {"ok": all_ok, "url_before": url_before, "url_after": url_after,
+                    "url_changed": url_changed, "notice": notice_text or None,
+                    "elapsed": round(time.time() - start, 2), "action_error": action_err,
+                    "expectations": exp}
+        time.sleep(poll_interval)
+
+
 def js(expression, target_id=None):
     """Run JS in the attached tab (default) or inside an iframe target (via iframe_target()).
 
@@ -535,6 +606,61 @@ def dispatch_key(selector, key="Enter", event="keypress"):
     js(
         f"(()=>{{const e=document.querySelector({json.dumps(selector)});if(e){{e.focus();e.dispatchEvent(new KeyboardEvent({json.dumps(event)},{{key:{json.dumps(key)},code:{json.dumps(key)},keyCode:{kc},which:{kc},bubbles:true}}));}}}})()"
     )
+
+
+def set_select(selector, value=None, label=None, label_substring=None, verify=True, timeout=2.0):
+    """Set a <select>'s value, handling select2 / bootstrap-select / native widgets.
+
+    Pass exactly one of: `value` (option.value, exact), `label` (textContent, exact),
+    `label_substring` (textContent contains, case-insensitive). Multi-select: pass a
+    list/tuple to `value` or `label`. With verify=True, reads the visible widget state
+    next to the underlying <select> and confirms it matches.
+
+    Returns {ok, value, selectedText, visibleText, widget}. Raises ValueError if the
+    element is missing or no option matches.
+    """
+    crits = sum(c is not None for c in (value, label, label_substring))
+    if crits != 1:
+        raise ValueError("set_select: pass exactly one of value, label, label_substring")
+    crit_kind = "value" if value is not None else ("label" if label is not None else "substr")
+    crit_val = value if value is not None else (label if label is not None else label_substring)
+    payload = json.dumps({"selector": selector, "kind": crit_kind, "val": crit_val, "verify": bool(verify)})
+    expr = "(()=>{const A=" + payload + ";const el=document.querySelector(A.selector);" + r"""
+if(!el)return{ok:false,error:"no_element"};
+const isMulti=!!el.multiple;
+const want=Array.isArray(A.val)?A.val:[A.val];
+const opts=Array.from(el.options);
+const norm=s=>String(s==null?"":s).trim();
+const match=o=>{const t=norm(o.textContent),v=String(o.value);
+  if(A.kind==="value")return want.some(w=>String(w)===v);
+  if(A.kind==="label")return want.some(w=>norm(w)===t);
+  return want.some(w=>t.toLowerCase().includes(String(w).toLowerCase()));};
+const picked=opts.filter(match);
+if(!picked.length)return{ok:false,error:"no_match"};
+const vals=picked.map(o=>o.value);
+const sib=el.nextElementSibling;
+const sibCl=sib&&sib.classList?sib.classList:null;
+const isS2=sibCl&&sibCl.contains("select2-container");
+const isBS=(sibCl&&sibCl.contains("bootstrap-select"))||(el.parentElement&&el.parentElement.classList.contains("bootstrap-select"));
+const widget=isS2?"select2":(isBS?"bootstrap-select":"native");
+const setVal=isMulti?vals:vals[0];
+if(isS2&&window.jQuery){window.jQuery(el).val(setVal).trigger("change");}
+else if(isBS&&window.jQuery&&window.jQuery(el).selectpicker){window.jQuery(el).selectpicker("val",setVal).trigger("change");}
+else{if(isMulti){opts.forEach(o=>o.selected=vals.includes(o.value));}else{el.value=vals[0];}
+  el.dispatchEvent(new Event("change",{bubbles:true}));el.dispatchEvent(new Event("input",{bubbles:true}));}
+const selectedText=Array.from(el.selectedOptions).map(o=>norm(o.textContent)).join(", ");
+let visibleText=null;
+if(A.verify&&isS2){const r=sib&&sib.querySelector(".select2-selection__rendered");visibleText=r?norm(r.textContent):null;}
+else if(A.verify&&isBS){const par=el.closest(".bootstrap-select");const r=par&&par.querySelector(".filter-option-inner-inner");visibleText=r?norm(r.textContent):null;}
+const ok=!A.verify||widget==="native"||isMulti||(visibleText!==null&&visibleText===selectedText);
+return{ok,value:setVal,selectedText,visibleText,widget};
+})()"""
+    res = _runtime_evaluate(expr)
+    if not isinstance(res, dict) or res.get("error"):
+        err = res.get("error") if isinstance(res, dict) else "bad_response"
+        raise ValueError(f"set_select({selector!r}, {crit_kind}={crit_val!r}): {err}")
+    return res
+
 
 def upload_file(selector, path):
     """Set files on a file input via CDP DOM.setFileInputFiles. `path` is an absolute filepath (use tempfile.mkstemp if needed)."""
