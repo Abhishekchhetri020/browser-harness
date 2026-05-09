@@ -20,9 +20,11 @@ Pattern for parallel sessions:
     # subsequent `browser-harness -c ...` calls drive that session
 
 Codex's Chrome extension targets real Chrome only; this is the parity wedge."""
+import atexit
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 from pathlib import Path
@@ -137,6 +139,51 @@ def detect_browsers():
     return out
 
 
+# Track tempdirs and pids that this process owns so we can clean them up.
+# Long-lived agent processes that spawn many browsers would otherwise leak
+# user-data-dirs and orphan Chrome PIDs.
+_TEMP_PROFILES = []   # paths to remove on exit
+_OWNED_PIDS = []      # pids to terminate on exit
+
+
+def _cleanup_owned_browsers():
+    """atexit hook: best-effort SIGTERM all PIDs we spawned + rm tempdirs."""
+    for pid in list(_OWNED_PIDS):
+        try: os.kill(pid, signal.SIGTERM)
+        except Exception: pass
+    for path in list(_TEMP_PROFILES):
+        try: shutil.rmtree(path, ignore_errors=True)
+        except Exception: pass
+
+
+atexit.register(_cleanup_owned_browsers)
+
+
+def kill_browser(pid, *, timeout=2.0):
+    """Terminate a launch_browser-spawned Chromium PID. Returns True if the
+    process actually went away within timeout, False otherwise. Idempotent."""
+    import time
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except Exception:
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)  # signal 0 = does it exist?
+        except ProcessLookupError:
+            if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
+            return True
+        time.sleep(0.05)
+    # Hard kill
+    try: os.kill(pid, signal.SIGKILL)
+    except Exception: pass
+    if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
+    return False
+
+
 def find_free_port(start=9222, end=9322):
     """Pick a TCP port that isn't bound on 127.0.0.1 in [start, end)."""
     for port in range(start, end):
@@ -195,6 +242,11 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    # Track PID + tempdir for atexit cleanup so this process doesn't leak
+    # browser instances or 50-500MB user-data-dirs on disk.
+    _OWNED_PIDS.append(proc.pid)
+    if fresh_profile and not profile_dir:
+        _TEMP_PROFILES.append(profile)
     return {
         "pid": proc.pid,
         "port": port,

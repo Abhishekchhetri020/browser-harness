@@ -69,6 +69,33 @@ def test_launch_browser_rejects_unknown_name():
         _browsers.launch_browser("netscape")
 
 
+def test_kill_browser_returns_true_for_dead_pid():
+    """kill_browser of a non-existent PID is idempotent — returns True."""
+    # PID 1 exists but we can't kill it; use a hopefully-dead high PID
+    fake_pid = 99999999
+    assert _browsers.kill_browser(fake_pid, timeout=0.1) is True
+
+
+def test_owned_pids_tracked_after_launch(monkeypatch):
+    """Audit P1-1/P1-2: every launch should register its PID + tempdir for cleanup."""
+    captured = {}
+    class FakeProc:
+        def __init__(self): self.pid = 12345
+    def fake_popen(*a, **kw): captured["called"] = True; return FakeProc()
+    monkeypatch.setattr(_browsers, "subprocess", type("S", (), {"Popen": fake_popen, "DEVNULL": -3}))
+    monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
+        "chrome": {"binary": "/fake/chrome", "profile": "/fake/profile", "installed": True}
+    })
+    # Reset trackers
+    _browsers._OWNED_PIDS.clear()
+    _browsers._TEMP_PROFILES.clear()
+    info = _browsers.launch_browser("chrome", port=49250, fresh_profile=True)
+    assert info["pid"] == 12345
+    assert 12345 in _browsers._OWNED_PIDS
+    # Tempdir tracked for cleanup
+    assert any("bh-chrome-" in p for p in _browsers._TEMP_PROFILES)
+
+
 def test_launch_browser_raises_when_not_installed(monkeypatch):
     monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
         "brave": {"binary": None, "profile": None, "installed": False}

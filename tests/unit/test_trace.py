@@ -107,3 +107,67 @@ def test_replay_skill_returns_no_trace_when_missing(tmp_path, monkeypatch):
     assert result["total_steps"] == 0
     assert result["host"] == "nope.example"
     assert result["intent"] == "ghost"
+
+
+# Regression: nested decorated calls must record only the OUTER call.
+# new_tab() internally calls goto_url(); both are @_trace.record. Before
+# the fix, this recorded both — causing replay to double-execute.
+def test_record_suppresses_nested_decorated_calls(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+
+    @_trace.record
+    def inner(x): return x
+
+    @_trace.record
+    def outer(x):
+        inner(x)
+        inner(x)
+        return x
+
+    with _trace.autotrace("nested.test", "demo"):
+        outer("hello")
+
+    import json
+    trace = json.loads((tmp_path / "nested.test" / "demo.json").read_text())
+    # Only the outer call should be recorded, NOT the two inner calls
+    assert len(trace["steps"]) == 1
+    assert trace["steps"][0]["fn"] == "outer"
+    assert trace["steps"][0]["args"] == ["hello"]
+
+
+def test_record_separate_outer_calls_each_recorded(tmp_path, monkeypatch):
+    """Sanity: separate top-level decorated calls are still each recorded."""
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+
+    @_trace.record
+    def fn(x): return x
+
+    with _trace.autotrace("top.test", "demo"):
+        fn("a")
+        fn("b")
+        fn("c")
+
+    import json
+    trace = json.loads((tmp_path / "top.test" / "demo.json").read_text())
+    assert len(trace["steps"]) == 3
+    assert [s["args"][0] for s in trace["steps"]] == ["a", "b", "c"]
+
+
+def test_autotrace_save_failure_warns_to_stderr(tmp_path, monkeypatch, capsys):
+    """If rec.save() raises, the agent should be warned on stderr — not silently fail."""
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+
+    @_trace.record
+    def fn(): return None
+
+    # Force save() to fail
+    def boom(self): raise OSError("simulated disk full")
+    monkeypatch.setattr(_trace.Recorder, "save", boom)
+
+    with _trace.autotrace("err.test", "boom"):
+        fn()
+
+    captured = capsys.readouterr()
+    assert "WARNING" in captured.err
+    assert "err.test/boom" in captured.err
+    assert "disk full" in captured.err

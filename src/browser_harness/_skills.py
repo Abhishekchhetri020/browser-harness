@@ -50,16 +50,29 @@ def _learn_dir():
 
 # Secret detectors — pre-publish scan to catch credentials sneaking into source.
 # Conservative — better a false-block here than a leaked token in a public PR.
+# Audit (2026-05-09) expanded the pattern set after gaps surfaced in code review:
+# Anthropic sk-ant-, Firebase AIzaSy, Google OAuth ya29, Slack tokens, GCP private
+# key blocks, additional GitHub token formats, and fill_input on password-shaped
+# fields with positional-arg secret values.
 SECRET_PATTERNS = [
     (re.compile(r'BROWSER_USE_API_KEY\s*=\s*["\'][a-zA-Z0-9_\-]+["\']'), "BROWSER_USE_API_KEY literal"),
-    (re.compile(r'(?i)password\s*=\s*["\'][^"\']{4,}["\']'), "password= literal"),
+    (re.compile(r'(?i)(?:password|passwd|pwd|pass|auth|credential)s?\s*=\s*["\'][^"\']{4,}["\']'), "password-shaped literal"),
     (re.compile(r'(?i)api[_-]?key\s*=\s*["\'][^"\']{8,}["\']'), "api_key= literal"),
     (re.compile(r'(?i)secret\s*=\s*["\'][^"\']{8,}["\']'), "secret= literal"),
+    (re.compile(r'(?i)access[_-]?token\s*=\s*["\'][^"\']{8,}["\']'), "access_token= literal"),
     (re.compile(r'Bearer\s+[a-zA-Z0-9_\-\.]{20,}'), "Bearer token"),
-    (re.compile(r'sk-[a-zA-Z0-9]{20,}'), "OpenAI-style sk- key"),
+    (re.compile(r'sk-ant-(?:api|sid)[a-zA-Z0-9_\-]{20,}'), "Anthropic sk-ant-"),
+    (re.compile(r'sk-[a-zA-Z0-9]{20,}'), "OpenAI-style sk-"),
     (re.compile(r'eyJ[a-zA-Z0-9_\-]{20,}\.[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+'), "JWT"),
     (re.compile(r'AKIA[0-9A-Z]{16}'), "AWS access key"),
-    (re.compile(r'ghp_[a-zA-Z0-9]{36}'), "GitHub personal token"),
+    (re.compile(r'(?:ghp|gho|ghu|ghs|ghr)_[a-zA-Z0-9]{36}'), "GitHub token"),
+    (re.compile(r'github_pat_[A-Z0-9_]{82}'), "GitHub fine-grained PAT"),
+    (re.compile(r'AIza[0-9A-Za-z_\-]{35}'), "Google API key (Firebase/GCP)"),
+    (re.compile(r'ya29\.[0-9A-Za-z_\-]+'), "Google OAuth token"),
+    (re.compile(r'xox[abprsoau]-[0-9A-Za-z_\-]{10,}'), "Slack token"),
+    (re.compile(r'-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+)?PRIVATE\s+KEY-----'), "Private key block"),
+    (re.compile(r'fill_input\s*\(\s*["\'](?:#|\.)?(?:password|passwd|pwd|pass|secret|otp|2fa)[^"\']*["\']\s*,\s*["\'][^"\']{4,}["\']'), "fill_input with literal secret value"),
+    (re.compile(r'\bSK[a-f0-9]{32}\b'), "Twilio API key"),
 ]
 
 
@@ -68,8 +81,11 @@ REQUIRED_FRONTMATTER_KEYS = ("host", "intent", "steps_skipped", "last_verified")
 
 def _extract_frontmatter(src):
     """Extract the YAML frontmatter block from a skill .py.
-    Skill format: docstring starts with ---, ends with ---. Returns dict or {}."""
-    m = re.match(r'^"""---\n(.*?)\n---', src, re.DOTALL)
+    Skill format: a `\"\"\"---\\n...---` block near the top. Tolerant of
+    leading shebang, encoding cookies, blank lines, and `from __future__`
+    imports — we search the first 2KB instead of anchoring at byte 0.
+    Returns dict or {}."""
+    m = re.search(r'"""---\n(.*?)\n---', src[:2000], re.DOTALL)
     if not m:
         return {}
     out = {}
@@ -201,6 +217,11 @@ def package_skill(host, intent, *, output_dir=None):
     if trace_data is not None:
         (pkg_dir / "trace.json").write_text(json.dumps(trace_data, indent=2))
 
+    # Sanitize frontmatter values too — source_trace path commonly carries $HOME
+    sanitized_fm = {
+        k: (v.replace(home, "~") if isinstance(v, str) and home != "/" and home in v else v)
+        for k, v in val["frontmatter"].items()
+    }
     manifest = {
         "host": host,
         "intent": intent,
@@ -209,7 +230,7 @@ def package_skill(host, intent, *, output_dir=None):
         "skill_lines": len(src_sanitized.splitlines()),
         "step_count": len(trace_data.get("steps", [])) if trace_data else 0,
         "packaged_at": datetime.now(timezone.utc).isoformat(),
-        "frontmatter": val["frontmatter"],
+        "frontmatter": sanitized_fm,
     }
     (pkg_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"ok": True, "package_dir": str(pkg_dir), "manifest": manifest,
@@ -232,8 +253,16 @@ def publish_skill(host, intent, *, registry_repo=None, dry_run=True, branch=None
     repo = registry_repo or _registry_repo()
     branch = branch or f"skill/{host}-{intent}"
 
+    # Local-only mode forces dry-run even when caller asked for live publish.
+    # The contract is "no harness-initiated network egress under BH_LOCAL_ONLY=1".
+    from . import _egress
+    if not dry_run and _egress.is_local_only():
+        dry_run = True
+
     if dry_run or repo is None or shutil.which("gh") is None:
         reason = "dry_run" if dry_run else ("no_registry_configured" if repo is None else "gh_not_installed")
+        if _egress.is_local_only():
+            reason = "local_only_forced_dry_run"
         return {
             "ok": True,
             "dry_run": True,

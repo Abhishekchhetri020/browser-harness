@@ -357,6 +357,70 @@ def test_wait_for_network_idle_filters_events_to_active_session():
     )
 
 
+# --- wait_for_load auto_handle_dialogs (Q1) ---
+
+def test_wait_for_load_auto_handle_dialogs_accept():
+    """When auto_handle_dialogs='accept' AND a dialog is pending, the wait
+    must dispatch Page.handleJavaScriptDialog accept=True before each poll."""
+    handled = []
+
+    def fake_send(req):
+        if req.get("meta") == "pending_dialog":
+            return {"dialog": {"type": "confirm", "message": "ok?"}}
+        return {}
+
+    def fake_cdp(method, **kwargs):
+        if method == "Page.handleJavaScriptDialog":
+            handled.append(kwargs)
+        return {}
+
+    def fake_eval(expr, **kwargs):
+        return "complete"
+
+    with patch("browser_harness.helpers._send", side_effect=fake_send), \
+         patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
+         patch("browser_harness.helpers._runtime_evaluate", side_effect=fake_eval):
+        result = helpers.wait_for_load(timeout=5, auto_handle_dialogs="accept")
+
+    assert result is True
+    assert len(handled) >= 1
+    assert handled[0]["accept"] is True
+
+
+def test_wait_for_load_auto_handle_dialogs_cancel():
+    handled = []
+
+    def fake_send(req):
+        if req.get("meta") == "pending_dialog":
+            return {"dialog": {"type": "beforeunload"}}
+        return {}
+
+    def fake_cdp(method, **kwargs):
+        if method == "Page.handleJavaScriptDialog":
+            handled.append(kwargs)
+        return {}
+
+    with patch("browser_harness.helpers._send", side_effect=fake_send), \
+         patch("browser_harness.helpers.cdp", side_effect=fake_cdp), \
+         patch("browser_harness.helpers._runtime_evaluate", return_value="complete"):
+        helpers.wait_for_load(timeout=5, auto_handle_dialogs="cancel")
+
+    assert handled[0]["accept"] is False
+
+
+def test_wait_for_load_default_does_not_handle_dialogs():
+    """Default behaviour (auto_handle_dialogs=None) must NOT call
+    Page.handleJavaScriptDialog — backwards compatible."""
+    cdp_calls = []
+
+    with patch("browser_harness.helpers._send", return_value={}), \
+         patch("browser_harness.helpers.cdp", side_effect=lambda m, **k: cdp_calls.append((m, k)) or {}), \
+         patch("browser_harness.helpers._runtime_evaluate", return_value="complete"):
+        helpers.wait_for_load(timeout=5)
+
+    assert not any(m == "Page.handleJavaScriptDialog" for m, _ in cdp_calls)
+
+
 # --- set_select (Q3) ---
 
 def test_set_select_native_value():

@@ -190,3 +190,90 @@ def test_extract_frontmatter_parses_keys():
     assert fm["intent"] == "visit_homepage"
     assert fm["steps_skipped"] == 3
     assert fm["auto_codified"] is True
+
+
+# --- Audit fixes (2026-05-09) ---
+
+def test_extract_frontmatter_tolerates_shebang_and_encoding(tmp_path):
+    """Audit P1-3: regex must tolerate shebang/encoding cookie before docstring."""
+    src = (
+        "#!/usr/bin/env python3\n"
+        "# -*- coding: utf-8 -*-\n"
+        "from __future__ import annotations\n"
+        + SAMPLE_SKILL_SRC
+    )
+    fm = _skills._extract_frontmatter(src)
+    assert fm["host"] == "example.com"
+    assert fm["intent"] == "visit_homepage"
+
+
+def test_publish_skill_local_only_forces_dry_run(tmp_path, monkeypatch):
+    """Audit P0-2: BH_LOCAL_ONLY=1 must convert live publish to dry-run."""
+    ws = _seed_workspace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("BH_LOCAL_ONLY", "1")
+    # Even with dry_run=False and a configured registry, local-only wins
+    result = _skills.publish_skill("example.com", "visit_homepage",
+                                   registry_repo="myorg/skills", dry_run=False)
+    assert result["ok"] is True
+    assert result["dry_run"] is True
+    assert result["reason"] == "local_only_forced_dry_run"
+    # No PR url — we never actually published
+    assert "pr_url" not in result
+
+
+def test_package_manifest_sanitizes_home_path_in_frontmatter(tmp_path, monkeypatch):
+    """Audit P0-3: manifest.frontmatter must not contain absolute $HOME paths."""
+    home = str(Path.home())
+    src_with_home = SAMPLE_SKILL_SRC.replace(
+        "auto_codified: true",
+        f"auto_codified: true\nsource_trace: {home}/.browser-harness/learn/example.com/visit_homepage.json",
+    )
+    ws = _seed_workspace(tmp_path, src=src_with_home)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    pkg = _skills.package_skill("example.com", "visit_homepage", output_dir=tmp_path / "pkg2")
+    assert pkg["ok"] is True
+    fm = pkg["manifest"]["frontmatter"]
+    # source_trace value should be sanitized in the manifest copy
+    if "source_trace" in fm:
+        assert home not in fm["source_trace"]
+        assert "~/.browser-harness" in fm["source_trace"]
+
+
+def test_secret_scanner_blocks_anthropic_key(tmp_path, monkeypatch):
+    """Audit P0-5: sk-ant- pattern was missed before; must block now."""
+    bad_src = SAMPLE_SKILL_SRC + '\nKEY = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890"\n'
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("Anthropic" in e or "sk-ant" in e for e in val["errors"])
+
+
+def test_secret_scanner_blocks_google_api_key(tmp_path, monkeypatch):
+    """Audit P0-5: AIzaSy... Firebase/GCP API key must be caught."""
+    bad_src = SAMPLE_SKILL_SRC + '\nFB = "AIzaSyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R"\n'
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("Google" in e or "AIza" in e for e in val["errors"])
+
+
+def test_secret_scanner_blocks_fill_input_password(tmp_path, monkeypatch):
+    """Audit P0-5: fill_input on a password field with literal value must be caught."""
+    bad_src = SAMPLE_SKILL_SRC + '\nfill_input("#password", "MyActualP@ssw0rd")\n'
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("fill_input" in e or "secret" in e.lower() for e in val["errors"])
+
+
+def test_secret_scanner_blocks_private_key_block(tmp_path, monkeypatch):
+    bad_src = SAMPLE_SKILL_SRC + '\nKEY = """-----BEGIN PRIVATE KEY-----\\nABC...\\n-----END PRIVATE KEY-----"""\n'
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("Private" in e or "private" in e.lower() for e in val["errors"])

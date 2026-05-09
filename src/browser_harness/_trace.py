@@ -92,13 +92,24 @@ class autotrace:
         rec = _state.current
         _state.current = self._prev
         if exc_type is None and rec is not None:
-            try: rec.save()
-            except Exception: pass
+            try:
+                rec.save()
+            except Exception as e:
+                # Don't break the agent on save failure, but DON'T be silent
+                # about it either — disk-full / perm-denied is the kind of
+                # thing the agent needs to know about to decide what's next.
+                import sys
+                print(f"[browser-harness] WARNING: failed to save trace for "
+                      f"{self.host}/{self.intent}: {e}", file=sys.stderr)
         return False
 
 
 def record(fn):
     """Decorator: when an autotrace() recorder is active, append (fn, args, kwargs, elapsed) to it.
+
+    Nested calls (a decorated function calling another decorated function) are
+    suppressed — only the OUTER call is recorded. This prevents new_tab→goto_url
+    from double-recording, and protects replay from double-executing.
 
     No overhead when no recorder is active beyond one attribute lookup."""
     @functools.wraps(fn)
@@ -106,8 +117,16 @@ def record(fn):
         rec = getattr(_state, "current", None)
         if rec is None:
             return fn(*args, **kwargs)
+        depth = getattr(_state, "depth", 0)
+        if depth > 0:
+            # Inside another recorded call — execute but don't record
+            return fn(*args, **kwargs)
+        _state.depth = depth + 1
         t0 = time.time()
-        result = fn(*args, **kwargs)
+        try:
+            result = fn(*args, **kwargs)
+        finally:
+            _state.depth = depth
         try: rec.append(fn.__name__, args, kwargs, time.time() - t0)
         except Exception: pass
         return result

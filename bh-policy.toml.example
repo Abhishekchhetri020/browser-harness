@@ -47,3 +47,13 @@ domains = [
 [skills]
 require_signed = false
 require_verified_within_days = 30
+
+# Local-only egress mode (EU-friendly / GDPR posture).
+# When local_only = true (or BH_LOCAL_ONLY=1 in env), the harness asserts
+# no network egress beyond the user-driven page navigations:
+#   - start_remote_daemon() raises LocalOnlyError
+#   - publish_skill(dry_run=False) is force-converted to dry-run
+#   - http_get's fetch-use proxy fallback is skipped (direct urllib instead)
+#   - print_update_banner() returns immediately (no GitHub release ping)
+[network]
+local_only = false
