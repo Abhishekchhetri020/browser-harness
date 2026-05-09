@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.5.1] — 2026-05-09 (PyPI publish)
+
+Metadata-only release. Same code as v0.5.0; the only changes are:
+
+- **PyPI distribution name → `browser-harness-extended`.** The upstream
+  `browser-harness` PyPI slot is squatted at 0.0.1 ("Name reserved for
+  future use") so we publish under a distinct, descriptive name.
+- **The Python import name is UNCHANGED** — `import browser_harness`
+  still works. Only the `pip install` line differs:
+  `pip install browser-harness-extended` instead of `pip install browser-harness`.
+- Added PyPI metadata: long_description (README), license file pointer,
+  authors, classifiers (Apache-2.0, Python 3.11/3.12, beta status,
+  cross-platform), keywords, project URLs (homepage, repo, changelog,
+  skill registry, upstream).
+- 179/179 unit tests still pass.
+
+Install:
+
+```bash
+pip install browser-harness-extended
+# or
+pip install "git+https://github.com/Abhishekchhetri020/browser-harness@v0.5.1"
+```
+
 ## [0.5.0] — 2026-05-09 (Polish-to-mature release)
 
 The 7-item polish pass that closes Hermes's deferred limitations and

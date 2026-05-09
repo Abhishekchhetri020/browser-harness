@@ -3,16 +3,41 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "browser-harness"
-version = "0.5.0"
-description = "The simplest, thinnest, and most powerful harness to control your real browser with your agent."
+name = "browser-harness-extended"
+version = "0.5.1"
+description = "Extended fork of browser-harness — adds per-user shadow cache (autotrace+replay), auto-codification of skills, bh-policy.toml trust layer, EU-friendly local-only mode, multi-Chromium fan-out, and a community skill registry pipeline. Drop-in compatible with browser-harness v0.3 + much more."
+readme = "README.md"
 requires-python = ">=3.11"
+license = {file = "LICENSE"}
+authors = [{name = "Abhishek Chhetri", email = "abhishekchhetri020@gmail.com"}]
+keywords = ["browser", "automation", "cdp", "agent", "llm", "playwright", "selenium", "chromium", "skill-registry", "auto-codification"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+]
 dependencies = [
     "cdp-use==1.4.5",
     "fetch-use==0.4.0",
     "pillow==12.2.0",
     "websockets==15.0.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Abhishekchhetri020/browser-harness"
+Repository = "https://github.com/Abhishekchhetri020/browser-harness"
+Changelog = "https://github.com/Abhishekchhetri020/browser-harness/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Abhishekchhetri020/browser-harness/issues"
+"Skill Registry" = "https://github.com/Abhishekchhetri020/browser-harness-skills"
+"Upstream" = "https://github.com/browser-use/browser-harness"
 
 [project.scripts]
 browser-harness = "browser_harness.run:main"

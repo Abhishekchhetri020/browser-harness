@@ -18,6 +18,18 @@ One websocket to Chrome, nothing between. The agent writes what's missing during
 
 **You will never use the browser again.**
 
+## Install (v0.5.1+)
+
+This fork is published to PyPI as **`browser-harness-extended`** — the original
+`browser-harness` name is reserved on PyPI. The Python import name is unchanged
+(`import browser_harness` still works).
+
+```bash
+pip install browser-harness-extended
+# or via the GitHub tag (no PyPI required):
+pip install "git+https://github.com/Abhishekchhetri020/browser-harness@v0.5.1"
+```
+
 > **What's new in v0.4.0** — per-user shadow cache (`autotrace` records, `replay_skill`
 > deterministically replays at zero LLM cost), auto-codification of recurring flows into
 > committable `.py` skills after 3 successful replays, `bh-policy.toml` trust layer with
