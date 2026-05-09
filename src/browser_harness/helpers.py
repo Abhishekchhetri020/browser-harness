@@ -703,11 +703,15 @@ def http_get(url, headers=None, timeout=20.0):
                 raise SecurityError(f"http_get to {req_host} from page {page_host} — likely prompt-injection exfil. Set BH_ALLOW_CROSS_ORIGIN_FETCH=1 OR add {req_host!r} to [http_get] allow_cross_origin_to in bh-policy.toml (logged).")
         audit("http_get", url=url, page_origin=page_host, cross_origin=cross)
     if os.environ.get("BROWSER_USE_API_KEY"):
-        try:
-            from fetch_use import fetch_sync
-            return fetch_sync(url, headers=headers, timeout_ms=int(timeout * 1000)).text
-        except ImportError:
-            pass
+        from . import _egress
+        if _egress.is_local_only():
+            audit("http_get_proxy_skipped_local_only", url=url)
+        else:
+            try:
+                from fetch_use import fetch_sync
+                return fetch_sync(url, headers=headers, timeout_ms=int(timeout * 1000)).text
+            except ImportError:
+                pass
     import gzip
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
     if headers: h.update(headers)
@@ -742,3 +746,6 @@ from ._codify import codify_trace, auto_codify_if_ready  # noqa: E402, F401
 from ._policy import policy_path, reload_policy, is_auth_wall  # noqa: E402, F401
 # Sprint 4: skill registry — list, validate, package, publish
 from ._skills import list_skills, validate_skill, package_skill, publish_skill  # noqa: E402, F401
+# Sprint 5: multi-Chromium fan-out + EU-friendly local-only mode
+from ._browsers import detect_browsers, find_free_port, launch_browser  # noqa: E402, F401
+from ._egress import is_local_only, LocalOnlyError  # noqa: E402, F401

@@ -1,0 +1,205 @@
+"""Multi-Chromium browser support.
+
+Today browser-harness defaults to Chrome on port 9222. This module makes it
+practical to attach the harness to other Chromium variants (Brave / Edge /
+Arc / Chromium / Comet) and to run multiple sessions in parallel without
+port conflicts.
+
+The harness's core attach logic lives in daemon.py and is browser-agnostic
+already (it just speaks CDP). What was missing — and ships here — is:
+
+  detect_browsers()   discover which Chromium variants are installed
+  find_free_port()    pick a remote-debugging port that isn't in use
+  launch_browser()    spawn a fresh instance with --remote-debugging-port
+                      and a chosen --user-data-dir
+
+Pattern for parallel sessions:
+    info = launch_browser("brave", port=9223)
+    os.environ["BU_NAME"] = "brave-job-1"
+    os.environ["BU_CDP_URL"] = f"http://127.0.0.1:{info['port']}"
+    # subsequent `browser-harness -c ...` calls drive that session
+
+Codex's Chrome extension targets real Chrome only; this is the parity wedge."""
+import os
+import platform
+import shutil
+import socket
+import subprocess
+from pathlib import Path
+
+# (canonical_name) → ([binary_paths], [profile_paths]) — first existing wins.
+_MACOS_BROWSERS = {
+    "chrome": (
+        ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+        [Path.home() / "Library/Application Support/Google/Chrome"],
+    ),
+    "brave": (
+        ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"],
+        [Path.home() / "Library/Application Support/BraveSoftware/Brave-Browser"],
+    ),
+    "edge": (
+        ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+        [Path.home() / "Library/Application Support/Microsoft Edge"],
+    ),
+    "arc": (
+        ["/Applications/Arc.app/Contents/MacOS/Arc"],
+        [Path.home() / "Library/Application Support/Arc/User Data"],
+    ),
+    "chromium": (
+        ["/Applications/Chromium.app/Contents/MacOS/Chromium"],
+        [Path.home() / "Library/Application Support/Chromium"],
+    ),
+    "comet": (
+        ["/Applications/Comet.app/Contents/MacOS/Comet"],
+        [Path.home() / "Library/Application Support/Comet"],
+    ),
+    "dia": (
+        ["/Applications/Dia.app/Contents/MacOS/Dia"],
+        [Path.home() / "Library/Application Support/Dia/User Data"],
+    ),
+}
+
+_LINUX_BROWSERS = {
+    "chrome": (
+        ["google-chrome", "google-chrome-stable", "/usr/bin/google-chrome"],
+        [Path.home() / ".config/google-chrome"],
+    ),
+    "brave": (
+        ["brave-browser", "/usr/bin/brave-browser"],
+        [Path.home() / ".config/BraveSoftware/Brave-Browser"],
+    ),
+    "edge": (
+        ["microsoft-edge", "microsoft-edge-stable"],
+        [Path.home() / ".config/microsoft-edge"],
+    ),
+    "chromium": (
+        ["chromium", "chromium-browser"],
+        [Path.home() / ".config/chromium"],
+    ),
+}
+
+_WINDOWS_BROWSERS = {
+    "chrome": (
+        [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ],
+        [Path.home() / "AppData/Local/Google/Chrome/User Data"],
+    ),
+    "brave": (
+        [r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"],
+        [Path.home() / "AppData/Local/BraveSoftware/Brave-Browser/User Data"],
+    ),
+    "edge": (
+        [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
+        [Path.home() / "AppData/Local/Microsoft/Edge/User Data"],
+    ),
+}
+
+
+def _table_for_platform():
+    sysname = platform.system()
+    if sysname == "Darwin":
+        return _MACOS_BROWSERS
+    if sysname == "Linux":
+        return _LINUX_BROWSERS
+    if sysname == "Windows":
+        return _WINDOWS_BROWSERS
+    return {}
+
+
+def _resolve_binary(candidates):
+    """First candidate that exists as a path OR resolves on PATH wins."""
+    for c in candidates:
+        if "/" in c or "\\" in c:
+            if Path(c).exists():
+                return c
+        else:
+            w = shutil.which(c)
+            if w:
+                return w
+    return None
+
+
+def detect_browsers():
+    """Enumerate Chromium variants on this OS.
+    Returns {name: {binary, profile, installed}}."""
+    table = _table_for_platform()
+    out = {}
+    for name, (bins, profiles) in table.items():
+        binary = _resolve_binary(bins)
+        profile = next((str(p) for p in profiles if p.exists()), None)
+        out[name] = {
+            "binary": binary,
+            "profile": profile,
+            "installed": binary is not None,
+        }
+    return out
+
+
+def find_free_port(start=9222, end=9322):
+    """Pick a TCP port that isn't bound on 127.0.0.1 in [start, end)."""
+    for port in range(start, end):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    raise RuntimeError(f"no free port in [{start}, {end})")
+
+
+def launch_browser(name, *, port=None, profile_dir=None, headless=False,
+                   extra_args=None, fresh_profile=False):
+    """Launch a fresh Chromium-variant instance with remote debugging on.
+
+    Args:
+      name:         one of detect_browsers() keys (chrome|brave|edge|arc|chromium|comet|dia)
+      port:         override; defaults to find_free_port()
+      profile_dir:  override; defaults to the variant's standard profile path,
+                    OR a fresh tempdir when fresh_profile=True
+      headless:     pass --headless=new when True
+      extra_args:   extra CLI flags to append
+      fresh_profile: if True, use a fresh empty user-data-dir under tempfile.gettempdir()
+
+    Returns {pid, port, name, binary, profile_dir, cdp_url}. Does NOT block —
+    caller polls the cdp_url + /json/version to know when the browser is ready.
+    """
+    table = _table_for_platform()
+    if name not in table:
+        raise ValueError(f"unknown browser {name!r}; valid: {sorted(table.keys())}")
+    info = detect_browsers()[name]
+    if not info["installed"]:
+        raise RuntimeError(
+            f"browser {name!r} not installed; tried: {table[name][0]}"
+        )
+    port = port or find_free_port()
+    if fresh_profile:
+        import tempfile
+        profile = profile_dir or os.path.join(tempfile.gettempdir(), f"bh-{name}-{port}-profile")
+        Path(profile).mkdir(parents=True, exist_ok=True)
+    else:
+        profile = profile_dir or info["profile"]
+
+    cmd = [info["binary"], f"--remote-debugging-port={port}"]
+    if profile:
+        cmd.append(f"--user-data-dir={profile}")
+    if headless:
+        cmd.append("--headless=new")
+    if extra_args:
+        cmd.extend(extra_args)
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return {
+        "pid": proc.pid,
+        "port": port,
+        "name": name,
+        "binary": info["binary"],
+        "profile_dir": profile or "(none)",
+        "cdp_url": f"http://127.0.0.1:{port}",
+    }

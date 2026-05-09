@@ -458,6 +458,11 @@ def start_remote_daemon(name="remote", profileName=None, **create_kwargs):
 
     Returns the full browser dict including `liveUrl`. Prints the liveUrl and
     auto-opens it locally when a GUI is detected, so the user can watch along."""
+    from . import _egress
+    _egress.assert_local_egress_allowed(
+        "start_remote_daemon (Browser-Use Cloud session)",
+        hint="local-only mode forbids cloud browser provisioning",
+    )
     if daemon_alive(name):
         raise RuntimeError(f"daemon {name!r} already alive -- restart_daemon({name!r}) first")
     if profileName:
@@ -617,6 +622,9 @@ def check_for_update():
 def print_update_banner(out=None):
     """Print the update banner to stderr once per day. Silent when up-to-date or offline."""
     import sys
+    from . import _egress
+    if _egress.is_local_only():
+        return  # local-only mode: no GitHub ping, no banner
     out = out or sys.stderr
     cache = _cache_read()
     today = time.strftime("%Y-%m-%d")
