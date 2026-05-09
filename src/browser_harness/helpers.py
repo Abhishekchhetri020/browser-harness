@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import _ipc as ipc
+from . import _trace
 from ._audit import audit
 
 
@@ -182,6 +183,7 @@ def _parse_frontmatter(text):
 
 
 # --- navigation / page ---
+@_trace.record
 def goto_url(url):
     r = cdp("Page.navigate", url=url)
     if os.environ.get("BH_DOMAIN_SKILLS") != "1":
@@ -248,6 +250,7 @@ def page_info(refs=True, console=False, screenshot=False, max_nodes=200):
 # --- input ---
 _debug_click_counter = 0
 
+@_trace.record
 def click_at_xy(x, y, button="left", clicks=1):
     if os.environ.get("BH_DEBUG_CLICKS"):
         global _debug_click_counter
@@ -270,9 +273,11 @@ def click_at_xy(x, y, button="left", clicks=1):
     cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button=button, clickCount=clicks)
     cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button=button, clickCount=clicks)
 
+@_trace.record
 def type_text(text):
     cdp("Input.insertText", text=text)
 
+@_trace.record
 def fill_input(selector, text, clear_first=True, timeout=0.0):
     """Fill a framework-managed input (React controlled, Vue v-model, Ember tracked).
 
@@ -320,6 +325,7 @@ _KEYS = {  # key → (windowsVirtualKeyCode, code, text)
     "Home": (36, "Home", ""), "End": (35, "End", ""),
     "PageUp": (33, "PageUp", ""), "PageDown": (34, "PageDown", ""),
 }
+@_trace.record
 def press_key(key, modifiers=0):
     """Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift.
     Special keys (Enter, Tab, Arrow*, Backspace, etc.) carry their virtual key codes
@@ -383,6 +389,7 @@ def switch_tab(target):
     _mark_tab()
     return sid
 
+@_trace.record
 def new_tab(url="about:blank"):
     # Always create blank, then goto: passing url to createTarget races with
     # attach, so the brief about:blank is "complete" by the time the caller
@@ -419,6 +426,7 @@ def iframe_target(url_substr):
 def wait(seconds=1.0):
     time.sleep(seconds)
 
+@_trace.record
 def wait_for_load(timeout=15.0, auto_handle_dialogs=None):
     """Poll document.readyState == 'complete' or timeout.
 
@@ -440,6 +448,7 @@ def wait_for_load(timeout=15.0, auto_handle_dialogs=None):
         time.sleep(0.3)
     return False
 
+@_trace.record
 def wait_for_element(selector, timeout=10.0, visible=False):
     """Poll until querySelector(selector) exists in the DOM, or timeout.
 
@@ -470,6 +479,7 @@ def wait_for_element(selector, timeout=10.0, visible=False):
         time.sleep(0.3)
     return False
 
+@_trace.record
 def wait_for_network_idle(timeout=10.0, idle_ms=500):
     """Wait until all in-flight requests finish and no Network.* events arrive for idle_ms ms.
 
@@ -596,6 +606,7 @@ def js(expression, target_id=None):
 _KC = {"Enter": 13, "Tab": 9, "Escape": 27, "Backspace": 8, " ": 32, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40}
 
 
+@_trace.record
 def dispatch_key(selector, key="Enter", event="keypress"):
     """Dispatch a DOM KeyboardEvent on the matched element.
 
@@ -608,6 +619,7 @@ def dispatch_key(selector, key="Enter", event="keypress"):
     )
 
 
+@_trace.record
 def set_select(selector, value=None, label=None, label_substring=None, verify=True, timeout=2.0):
     """Set a <select>'s value, handling select2 / bootstrap-select / native widgets.
 
@@ -662,6 +674,7 @@ return{ok,value:setVal,selectedText,visibleText,widget};
     return res
 
 
+@_trace.record
 def upload_file(selector, path):
     """Set files on a file input via CDP DOM.setFileInputFiles. `path` is an absolute filepath (use tempfile.mkstemp if needed)."""
     doc = cdp("DOM.getDocument", depth=-1)
@@ -715,3 +728,7 @@ def _load_agent_helpers():
 
 
 _load_agent_helpers()
+
+
+# Public re-export of the per-user shadow cache surface (Sprint 2 / "learn over time")
+from ._trace import autotrace, replay_skill, list_traces  # noqa: E402, F401
