@@ -94,7 +94,7 @@ Stealth, sub-agents, or headless deployment.<br>
 | `docs/data-flow.md` | Public data-flow contract — what the harness reads, where it goes |
 | `docs/registry-template/` | Drop-in template for standing up a community skill registry repo |
 
-160 unit tests. Apache-2.0.
+179 unit tests. MIT (inherited from upstream `browser-use/browser-harness`).
 
 ## Contributing
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.2] — 2026-05-09 (license metadata fix)
+
+Metadata-only fix. The PyPI classifier and README mistakenly said
+`Apache-2.0` — the upstream `LICENSE` file (and therefore this fork) is
+**MIT**. v0.5.2 corrects:
+
+- `pyproject.toml` classifier: `License :: OSI Approved :: MIT License`
+  (was `Apache Software License`)
+- `README.md`: "MIT (inherited from upstream)" + bumped test count to 179
+- `CHANGELOG.md` v0.4.0 entry's "Apache-2.0" mention left in place
+  historically since the actual file content has always been MIT — the
+  classifier was wrong, the file wasn't
+
+No code changes; same 179 passing tests.
+
 ## [0.5.1] — 2026-05-09 (PyPI publish)
 
 Metadata-only release. Same code as v0.5.0; the only changes are:
