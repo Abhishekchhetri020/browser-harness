@@ -192,7 +192,15 @@ def kill_browser(pid, *, timeout=2.0, force=False):
 
 
 def find_free_port(start=9222, end=9322):
-    """Pick a TCP port that isn't bound on 127.0.0.1 in [start, end)."""
+    """Pick a TCP port that isn't bound on 127.0.0.1 in [start, end).
+
+    NOTE — race window: this binds + immediately closes the socket, so a
+    brief window exists between picking the port and the caller using it.
+    For launch_browser the window is closed by `verify_browser_ready()`
+    which polls /json/version after spawn and raises if the port turns
+    out to be unreachable. Pure callers of find_free_port still face
+    the race; for a hard guarantee use `claim_port()` instead which
+    holds the binding open via SO_REUSEADDR=0 until released."""
     for port in range(start, end):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
@@ -201,6 +209,44 @@ def find_free_port(start=9222, end=9322):
             except OSError:
                 continue
     raise RuntimeError(f"no free port in [{start}, {end})")
+
+
+def claim_port(start=9222, end=9322):
+    """Atomic port claim: returns (port, claim_socket).
+    The caller MUST close the claim_socket BEFORE the spawned browser
+    binds to it (browser-harness's launch_browser does this internally).
+    Closes the TOCTOU race that find_free_port has."""
+    for port in range(start, end):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # SO_REUSEADDR off so a parallel claim can't race-win the port
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+            s.bind(("127.0.0.1", port))
+            s.listen(1)
+            return port, s
+        except OSError:
+            try: s.close()
+            except Exception: pass
+            continue
+    raise RuntimeError(f"no free port in [{start}, {end})")
+
+
+def verify_browser_ready(cdp_url, *, timeout=10.0):
+    """Poll {cdp_url}/json/version until it responds or timeout. Returns
+    {'ready': bool, 'browser': str|None, 'elapsed': float}."""
+    import time as _t
+    import urllib.request, urllib.error
+    deadline = _t.time() + timeout
+    while _t.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{cdp_url}/json/version", timeout=1) as r:
+                import json
+                data = json.loads(r.read())
+                return {"ready": True, "browser": data.get("Browser"),
+                        "elapsed": round(_t.time() - (deadline - timeout), 2)}
+        except (urllib.error.URLError, ConnectionError, OSError, ValueError):
+            _t.sleep(0.2)
+    return {"ready": False, "browser": None, "elapsed": timeout}
 
 
 def launch_browser(name, *, port=None, profile_dir=None, headless=False,

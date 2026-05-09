@@ -362,6 +362,75 @@ def test_package_skill_blocks_secret_in_trace_args(tmp_path, monkeypatch):
     assert any("trace.json" in e and ("Stripe" in e or "secret" in e.lower()) for e in pkg["errors"])
 
 
+# --- v0.5.0 additions ---
+
+def test_extract_frontmatter_strict_rejects_lists():
+    """v0.5.0: strict=True flags unsupported YAML constructs (lists)."""
+    src = '''"""---
+host: example.com
+intent: demo
+tags:
+  - one
+  - two
+---
+"""'''
+    # Default mode: silently drops the list items
+    fm_lax = _skills._extract_frontmatter(src)
+    assert fm_lax["host"] == "example.com"
+    assert "tags" in fm_lax  # captured the key, value is empty string
+    # Strict mode: explicit error
+    with pytest.raises(ValueError, match="(list|continuation|unsupported)"):
+        _skills._extract_frontmatter(src, strict=True)
+
+
+def test_extract_frontmatter_strict_rejects_inline_list():
+    src = '''"""---
+host: example.com
+tags: [a, b]
+---
+"""'''
+    with pytest.raises(ValueError, match="lists/maps/anchors"):
+        _skills._extract_frontmatter(src, strict=True)
+
+
+def test_validate_skill_catches_missing_primitive(tmp_path, monkeypatch):
+    """v0.5.0 (codified-skill compatibility): if a skill imports a primitive
+    that doesn't exist in the current helpers, fail-loud."""
+    bad_src = '''"""---
+host: example.com
+intent: visit_homepage
+steps_skipped: 1
+last_verified: 2026-05-09
+---
+"""
+from browser_harness.helpers import this_primitive_does_not_exist
+
+
+def visit_homepage():
+    this_primitive_does_not_exist()
+'''
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("this_primitive_does_not_exist" in e for e in val["errors"])
+
+
+def test_skills_banner_returns_one_liner(tmp_path, monkeypatch):
+    """v0.5.0: skills_banner returns a status line (or None when nothing
+    interesting to surface)."""
+    ws = _seed_workspace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.delenv("BH_SKILLS_REGISTRY", raising=False)
+    # Reset cache for the test
+    _skills._SKILL_BANNER_CACHE.update(checked_today=False, summary=None, ts=0)
+    line = _skills.skills_banner()
+    assert line is not None
+    assert line.startswith("[skills]")
+    assert "1 local skills" in line
+    assert "registry: unset" in line
+
+
 def test_publish_skill_docstring_no_longer_claims_fork():
     """P1-2 (Hermes audit): docstring overstated 'forks (if needed)'.
     v0.4.1 says what it actually does."""

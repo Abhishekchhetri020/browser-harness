@@ -620,14 +620,29 @@ def check_for_update():
 
 
 def print_update_banner(out=None):
-    """Print the update banner to stderr once per day. Silent when up-to-date or offline."""
+    """Print the update banner to stderr once per day. Silent when up-to-date or offline.
+    v0.5.0: also prints the skills-status one-liner once per day (always — even
+    under local-only, since it's purely a local stats summary)."""
     import sys
     from . import _egress
-    if _egress.is_local_only():
-        return  # local-only mode: no GitHub ping, no banner
     out = out or sys.stderr
+
+    # v0.5.0 — local skill-stats banner (no network egress, safe under local-only)
     cache = _cache_read()
     today = time.strftime("%Y-%m-%d")
+    if cache.get("skills_banner_shown_on") != today:
+        try:
+            from ._skills import skills_banner
+            line = skills_banner()
+            if line:
+                print(line, file=out)
+                _cache_write({**cache, "skills_banner_shown_on": today})
+                cache = _cache_read()
+        except Exception:
+            pass
+
+    if _egress.is_local_only():
+        return  # local-only mode: no GitHub ping, no update banner
     if cache.get("banner_shown_on") == today:
         return
     cur, latest, newer = check_for_update()

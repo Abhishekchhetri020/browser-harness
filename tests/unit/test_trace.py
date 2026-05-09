@@ -273,6 +273,23 @@ def test_replay_skill_validates_host_intent(tmp_path, monkeypatch):
         _trace.replay_skill("../escape", "demo", helpers_module=types.ModuleType("x"))
 
 
+# --- v0.5.0: _safe_jsonable strict mode ---
+
+def test_safe_jsonable_strict_raises_on_unknown_type(monkeypatch):
+    monkeypatch.setenv("BH_TRACE_STRICT_JSON", "1")
+    class Custom: pass
+    with pytest.raises(TypeError, match="not JSON-safe"):
+        _trace._safe_jsonable(Custom())
+
+
+def test_safe_jsonable_lax_falls_back_to_repr(monkeypatch):
+    monkeypatch.delenv("BH_TRACE_STRICT_JSON", raising=False)
+    from pathlib import Path
+    out = _trace._safe_jsonable(Path("/tmp/test"))
+    assert isinstance(out, str)
+    assert "/tmp/test" in out
+
+
 def test_autotrace_nested_restores_outer_recorder(tmp_path, monkeypatch):
     """An inner autotrace replaces the outer recorder; on exit the outer must be restored."""
     monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))

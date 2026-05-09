@@ -79,6 +79,31 @@ def test_kill_browser_refuses_unowned_pid_without_force():
     assert _browsers.kill_browser(fake_pid, timeout=0.1, force=True) is True
 
 
+# --- v0.5.0 additions ---
+
+def test_claim_port_returns_socket_holding_port():
+    """v0.5.0 atomic-claim helper closes find_free_port's TOCTOU window."""
+    port, sock = _browsers.claim_port(start=49500, end=49600)
+    try:
+        assert 49500 <= port < 49600
+        # Another bind to the same port must fail because we hold it
+        s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            with pytest.raises(OSError):
+                s2.bind(("127.0.0.1", port))
+        finally:
+            s2.close()
+    finally:
+        sock.close()
+
+
+def test_verify_browser_ready_handles_bad_url():
+    """verify_browser_ready returns ready=False on unreachable URL within timeout."""
+    out = _browsers.verify_browser_ready("http://127.0.0.1:1", timeout=0.5)
+    assert out["ready"] is False
+    assert out["browser"] is None
+
+
 def test_kill_browser_owned_pid_proceeds():
     _browsers._OWNED_PIDS.clear()
     fake_pid = 99999998

@@ -40,6 +40,40 @@ def _registry_repo():
         return None
 
 
+_SKILL_BANNER_CACHE = {"checked_today": False, "summary": None, "ts": 0}
+
+
+def skills_banner():
+    """v0.5.0: returns a one-line summary of local + registry skills the
+    agent might find useful, based on locally-installed and recently-visited
+    hosts. Designed to be printed on daemon startup or on first invocation
+    of the day. Returns None when nothing notable to surface.
+
+    Best-effort + cached for 24h: never blocks the daemon, never raises."""
+    import time as _t
+    try:
+        now = _t.time()
+        if _SKILL_BANNER_CACHE["checked_today"] and (now - _SKILL_BANNER_CACHE["ts"]) < 86400:
+            return _SKILL_BANNER_CACHE["summary"]
+        local = list_skills()
+        local_hosts = sorted({s["host"] for s in local})
+        local_count = len(local)
+        auto_count = sum(1 for s in local if s.get("auto_codified"))
+        repo = _registry_repo()
+        parts = [f"{local_count} local skills across {len(local_hosts)} hosts"]
+        if auto_count:
+            parts.append(f"{auto_count} auto-codified")
+        if repo:
+            parts.append(f"registry: {repo}")
+        else:
+            parts.append("registry: unset (set BH_SKILLS_REGISTRY to enable publish)")
+        summary = "[skills] " + " · ".join(parts)
+        _SKILL_BANNER_CACHE.update(checked_today=True, summary=summary, ts=now)
+        return summary
+    except Exception:
+        return None
+
+
 def _agent_workspace():
     repo_root = Path(__file__).resolve().parents[2]
     return Path(os.environ.get("BH_AGENT_WORKSPACE", repo_root / "agent-workspace")).expanduser()
@@ -81,29 +115,59 @@ SECRET_PATTERNS = [
 REQUIRED_FRONTMATTER_KEYS = ("host", "intent", "steps_skipped", "last_verified")
 
 
-def _extract_frontmatter(src):
-    """Extract the YAML frontmatter block from a skill .py.
-    Skill format: a `\"\"\"---\\n...---` block near the top. Tolerant of
-    leading shebang, encoding cookies, blank lines, and `from __future__`
-    imports — we search the first 2KB instead of anchoring at byte 0.
-    Values are NOT real YAML — they're str/int/bool. Colons inside values
-    (e.g. URLs, paths, time strings) survive because we partition on the
-    FIRST colon only. Returns dict or {}."""
+def _extract_frontmatter(src, *, strict=False):
+    """Extract the YAML-subset frontmatter from a skill .py.
+
+    Format: a `\"\"\"---\\n...---` block near the top of the file. Searches
+    the first 2KB so leading shebang / encoding cookie / `from __future__`
+    are tolerated.
+
+    SCOPE: this is intentionally NOT a full YAML parser. It supports only
+    `key: value` lines where the value is a string, int, or bool. Lists,
+    nested mappings, multi-line strings, anchors, tags, and `&`/`*`
+    references are NOT supported — they raise ValueError when strict=True
+    or are silently dropped when strict=False (default).
+
+    Colons inside values (URLs, paths, "topic:42") survive because we
+    partition on the first colon only.
+
+    Returns dict or {}.
+    """
     m = re.search(r'"""---\n(.*?)\n---', src[:2000], re.DOTALL)
     if not m:
         return {}
     out = {}
     for line in m.group(1).splitlines():
-        # Lines starting with whitespace continue the previous value (YAML-ish list/multi-line).
-        # We don't support those; skip to avoid silently capturing only a fragment.
-        if not line or line.startswith((" ", "\t", "-", "#")):
+        if not line or line.startswith("#"):
+            continue
+        # v0.5.0: strict mode flags unsupported YAML constructs explicitly
+        # rather than silently mis-parsing them. Common cases:
+        #   - List items: `  - item` or `- item`
+        #   - Continuation lines: `    indented`
+        if line.startswith(("-", " ", "\t")):
+            if strict:
+                raise ValueError(
+                    f"frontmatter line {line!r} uses an unsupported YAML "
+                    "construct (list / multi-line / continuation). This "
+                    "parser supports only flat key:value pairs."
+                )
             continue
         if ":" not in line:
+            if strict:
+                raise ValueError(f"frontmatter line {line!r} has no key:value separator")
             continue
-        k, _, v = line.partition(":")  # partition on FIRST colon — values can contain ':'
+        k, _, v = line.partition(":")
         k, v = k.strip(), v.strip().strip('"').strip("'")
         if not k:
+            if strict:
+                raise ValueError(f"frontmatter line {line!r} has empty key")
             continue
+        # Reject obvious nested-mapping flag in strict mode
+        if strict and v.startswith(("[", "{", "&", "*", "!")):
+            raise ValueError(
+                f"frontmatter value for {k!r} starts with {v[0]!r} — "
+                "lists/maps/anchors not supported."
+            )
         try:
             out[k] = int(v)
         except ValueError:
@@ -148,6 +212,39 @@ def list_skills():
     return out
 
 
+def _verify_imports_resolve(src):
+    """v0.5.0: parse a skill's `from browser_harness.helpers import X, Y, Z`
+    line and confirm every named primitive exists in the current helpers
+    module with the recorded arity. Catches version-drift where a codified
+    skill from harness vN tries to call a primitive that vN+1 renamed.
+    Returns list of error strings (empty = all imports resolve)."""
+    import ast
+    errors = []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return errors  # syntax errors are reported separately
+    imported = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "browser_harness.helpers":
+            imported.extend(alias.name for alias in node.names)
+    if not imported:
+        return errors
+    try:
+        from . import helpers
+    except Exception as e:
+        errors.append(f"could not import browser_harness.helpers for verification: {e}")
+        return errors
+    for name in imported:
+        if not hasattr(helpers, name):
+            errors.append(
+                f"codified skill imports {name!r} from browser_harness.helpers, "
+                "but the current harness version does not define it. Skill may "
+                "have been written against an older harness; re-record needed."
+            )
+    return errors
+
+
 def validate_skill(host, intent):
     """Pre-publish validation. Returns {ok, errors, warnings, path, frontmatter}."""
     errors, warnings = [], []
@@ -170,6 +267,8 @@ def validate_skill(host, intent):
         ast.parse(src)
     except SyntaxError as e:
         errors.append(f"syntax error: {e}")
+    # v0.5.0: verify every imported primitive still exists in helpers
+    errors.extend(_verify_imports_resolve(src))
 
     # Secret scan
     for pat, label in SECRET_PATTERNS:

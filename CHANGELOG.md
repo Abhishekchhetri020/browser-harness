@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.5.0] — 2026-05-09 (Polish-to-mature release)
+
+The 7-item polish pass that closes Hermes's deferred limitations and
+addresses every "we'll get to it" note from v0.4.1's CHANGELOG. Sets
+the foundation for PyPI publish.
+
+179/179 unit tests green (171 prior + 8 new).
+
+### Added
+
+- **`_extract_frontmatter(strict=True)`** — strict mode raises
+  `ValueError` on YAML constructs we don't support (lists, multi-line
+  values, anchors, inline maps) instead of silently mis-parsing. Default
+  remains lax for backwards compat.
+- **`_browsers.claim_port()`** — atomic port reservation that closes
+  `find_free_port`'s TOCTOU race. Returns `(port, claim_socket)`; caller
+  closes the socket immediately before binding the spawned browser.
+- **`_browsers.verify_browser_ready(cdp_url, timeout=10)`** — polls
+  `/json/version` after spawn so callers can fail-fast if the chosen
+  port turned out to be unreachable.
+- **`BH_TRACE_STRICT_JSON=1`** — when set, `_safe_jsonable` raises
+  `TypeError` on un-JSON-able trace args instead of `repr()`-falling-back.
+  Catches type-drift bugs at record time, not replay time.
+- **Codified-skill primitive verification** — `validate_skill` now
+  parses the skill's `from browser_harness.helpers import …` line and
+  refuses if any imported name doesn't exist in the current helpers.
+  Catches version-drift where a v0.4 codified skill lands on v0.6 with
+  a renamed primitive.
+- **`skills_banner()`** — one-line summary of local + auto-codified
+  skills + registry status, cached 24h. Surfaces on first daemon
+  invocation per day via `print_update_banner`. Local-only safe (no
+  network egress).
+- **Real sandbox-replay CI job** in the registry template
+  (`docs/registry-template/.github/workflows/skill-verify.yml` +
+  `sandbox_replay.py`). Activated when repo variable
+  `SANDBOX_REPLAY_ENABLED=1`. Spawns headless Chromium per skill PR
+  via `launch_browser`, replays under `BH_LOCAL_ONLY=1`, fails the PR
+  if any step diverges. Skills that need authenticated state will
+  fail-closed — that's intentional, those should never auto-merge.
+- **Real-browser integration tests** at
+  `tests/integration/test_real_browser.py` — opt-in via
+  `BH_INTEGRATION=1`. Two tests: (1) real `confirm()` dialog accepted
+  by `wait_for_load(auto_handle_dialogs="accept")`; (2) real select2
+  widget driven by `set_select(label="Beta")` with the change event
+  observed in the page. Closes Hermes's "theatrical tests" complaint
+  for these two primitives.
+
+### Changed
+
+- **`print_update_banner` now also surfaces the skills-stats line**
+  (`[skills] N local skills across H hosts · registry: ...`) once
+  per day. Independent of update-banner cadence; both are 24h-cached.
+
+### Known limitations remaining (v0.6.0+ backlog)
+
+- Skill version-compatibility check verifies imports exist but not
+  signature compatibility (renamed kwarg with same name keeps passing).
+- Sandbox replay requires Ubuntu Chromium availability; may need
+  apt-get retries on flaky GitHub runners.
+- `find_free_port` still exists for non-claim callers; document that
+  `claim_port()` is preferred for any port that will be bound shortly
+  after.
+
 ## [0.4.1] — 2026-05-09 (Hermes audit response)
 
 A **3-hour patch release** addressing every P0/P1 finding from an

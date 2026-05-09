@@ -38,10 +38,22 @@ def _now_iso():
 
 
 def _safe_jsonable(x):
-    """Coerce args/kwargs to JSON-safe values. Falls back to repr() for unknown types."""
+    """Coerce args/kwargs to JSON-safe values.
+
+    Default: falls back to repr() for unknown types — replay then passes the
+    repr-string to the target function which will fail with a wrong-type error.
+
+    Strict mode (BH_TRACE_STRICT_JSON=1): raises TypeError on unknown types
+    instead of silently producing a string. Catches type-drift bugs at record
+    time rather than at replay time."""
     if x is None or isinstance(x, (bool, int, float, str)): return x
     if isinstance(x, (list, tuple)): return [_safe_jsonable(v) for v in x]
     if isinstance(x, dict): return {str(k): _safe_jsonable(v) for k, v in x.items()}
+    if os.environ.get("BH_TRACE_STRICT_JSON") == "1":
+        raise TypeError(
+            f"trace arg of type {type(x).__name__} is not JSON-safe. "
+            "Set BH_TRACE_STRICT_JSON=0 (or unset) to allow repr() fallback."
+        )
     return repr(x)
 
 

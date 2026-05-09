@@ -63,14 +63,19 @@ def test_start_remote_daemon_raises_under_local_only(monkeypatch):
         admin.start_remote_daemon("test")
 
 
-def test_print_update_banner_silent_under_local_only(monkeypatch, capsys):
+def test_print_update_banner_skips_github_check_under_local_only(monkeypatch, capsys, tmp_path):
+    """Local-only must skip the GitHub release check (network egress).
+    v0.5.0: the local skills-stats banner is still allowed (purely local
+    stats, no network) — it might appear or not depending on cache state.
+    What's NOT allowed is anything containing 'update available'."""
     monkeypatch.setenv("BH_LOCAL_ONLY", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))  # fresh cache so banner state is clean
     from browser_harness import admin
     admin.print_update_banner()
     captured = capsys.readouterr()
-    # Local-only mode skips even checking for updates — output must be empty
-    assert captured.err == ""
-    assert captured.out == ""
+    combined = captured.err + captured.out
+    # No GitHub-derived "update available" line under local-only
+    assert "update available" not in combined
 
 
 def test_is_local_only_env_wins_over_policy(tmp_path, monkeypatch):
