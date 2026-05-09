@@ -18,6 +18,17 @@ One websocket to Chrome, nothing between. The agent writes what's missing during
 
 **You will never use the browser again.**
 
+> **What's new in v0.4.0** — per-user shadow cache (`autotrace` records, `replay_skill`
+> deterministically replays at zero LLM cost), auto-codification of recurring flows into
+> committable `.py` skills after 3 successful replays, `bh-policy.toml` trust layer with
+> per-host glob allowlists, secret-scanned skill registry pipeline (`publish_skill`
+> dry-run + `gh`-CLI live), multi-Chromium fan-out (`launch_browser` for
+> Brave/Edge/Arc/Chromium variants), and an EU-friendly `BH_LOCAL_ONLY=1` mode that
+> asserts no harness-initiated network egress. Full notes in
+> [CHANGELOG.md](CHANGELOG.md). Public data-flow contract in
+> [docs/data-flow.md](docs/data-flow.md). Trust-layer schema in
+> [bh-policy.toml.example](bh-policy.toml.example).
+
 ## Setup prompt
 
 Paste into Claude Code or Codex:
@@ -46,13 +57,32 @@ Stealth, sub-agents, or headless deployment.<br>
 - Grab a key at [cloud.browser-use.com/new-api-key](https://cloud.browser-use.com/new-api-key)
 - Or let the agent sign up itself via [docs.browser-use.com/llms.txt](https://docs.browser-use.com/llms.txt) (setup flow + challenge context included).
 
-## Architecture (~1k lines across 4 core files)
+## Architecture (v0.4.0 — ~3.5k lines across the core package)
 
-- `install.md` — first-time install and browser bootstrap
-- `SKILL.md` — day-to-day usage
-- `src/browser_harness/` — protected core package
-- `agent-workspace/agent_helpers.py` — helper code the agent edits
-- `agent-workspace/domain-skills/` — reusable site-specific skills the agent edits
+| File | Purpose |
+|---|---|
+| `src/browser_harness/helpers.py` | Primitive surface auto-imported into `-c` scripts |
+| `src/browser_harness/daemon.py` | Long-lived CDP holder + 500-event ring buffer, one per `BU_NAME` |
+| `src/browser_harness/admin.py` | Daemon lifecycle, doctor, Browser-Use Cloud session admin |
+| `src/browser_harness/snapshot.py` | AX-tree snapshot → `r1`/`r2`/... refs |
+| `src/browser_harness/observation.py` | Network + console event drain |
+| `src/browser_harness/_audit.py` | NDJSON audit log at `~/.browser-harness/audit.log` |
+| `src/browser_harness/_trace.py` | Per-user shadow cache: `autotrace`, `replay_skill`, `list_traces` |
+| `src/browser_harness/_codify.py` | Auto-promote N-times-replayed traces → committable `.py` skills |
+| `src/browser_harness/_policy.py` | `bh-policy.toml` trust layer; per-host glob allowlists |
+| `src/browser_harness/_skills.py` | Skill registry: list / validate / package / publish |
+| `src/browser_harness/_browsers.py` | Multi-Chromium detect / `find_free_port` / `launch_browser` |
+| `src/browser_harness/_egress.py` | `BH_LOCAL_ONLY` egress gate (EU-friendly mode) |
+| `src/browser_harness/mcp_server.py` | MCP tool surface for clients that prefer JSON-RPC over `-c` |
+| `src/browser_harness/run.py` | The `browser-harness` CLI |
+| `src/browser_harness/_ipc.py` | Token-authed unix socket / TCP loopback |
+| `agent-workspace/agent_helpers.py` | Helper code the agent edits |
+| `agent-workspace/domain-skills/<host>/` | Per-host skill folders (markdown + auto-codified .py) |
+| `bh-policy.toml.example` | Trust-layer schema you can copy and edit |
+| `docs/data-flow.md` | Public data-flow contract — what the harness reads, where it goes |
+| `docs/registry-template/` | Drop-in template for standing up a community skill registry repo |
+
+160 unit tests. Apache-2.0.
 
 ## Contributing
 

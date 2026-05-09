@@ -125,6 +125,38 @@ def test_render_arg_handles_nested():
     assert val == [{"k": "v"}, None, 42, True, "hi"]
 
 
+# --- Auditor C coverage gaps ---
+
+def test_codify_trace_empty_steps(tmp_path, monkeypatch):
+    learn = tmp_path / "learn"; ws = tmp_path / "ws"; learn.mkdir(); ws.mkdir()
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    _seed_trace(learn, steps=[])
+    result = _codify.codify_trace("h.test", "demo")
+    assert result["ok"] is False
+    assert result["reason"] == "trace_empty"
+
+
+def test_codify_trace_malformed_json(tmp_path, monkeypatch):
+    learn = tmp_path / "learn"; ws = tmp_path / "ws"; learn.mkdir(); ws.mkdir()
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    (learn / "h.test").mkdir()
+    (learn / "h.test" / "demo.json").write_text("not valid json {{{")
+    result = _codify.codify_trace("h.test", "demo")
+    assert result["ok"] is False
+    assert "trace_unreadable" in result["reason"]
+
+
+def test_auto_codify_no_trace(tmp_path, monkeypatch):
+    learn = tmp_path / "learn"; ws = tmp_path / "ws"; learn.mkdir(); ws.mkdir()
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    result = _codify.auto_codify_if_ready("ghost.test", "missing")
+    assert result["ok"] is False
+    assert result["reason"] == "no_trace"
+
+
 def test_replay_skill_triggers_codification(tmp_path, monkeypatch):
     learn = tmp_path / "learn"; ws = tmp_path / "ws"; learn.mkdir(); ws.mkdir()
     monkeypatch.setenv("BH_LEARN_DIR", str(learn))

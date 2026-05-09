@@ -1,5 +1,179 @@
 # Changelog
 
+## [0.4.0] — 2026-05-09
+
+A single-day push that materially shipped the five strategic wedges from the
+yesterday's design council debate. ~3,200 LOC added across 9 commits. 160/160
+unit tests green. Live-verified on Chrome 148 multiple times.
+
+### Added — Sprint 1: agent-ergonomics quick wins
+
+- **`wait_for_load(auto_handle_dialogs="accept"|"cancel"|None)`** — the
+  long-known confirm-on-submit hang is now a single parameter. Each poll
+  iteration first checks for an open native dialog and dismisses it via
+  `Page.handleJavaScriptDialog` before testing readyState.
+- **`set_select(selector, value=|label=|label_substring=)`** — first-class
+  widget-aware dropdown primitive. Detects select2 / bootstrap-select / native
+  via the underlying `<select>`'s sibling/parent class; sets value through the
+  right API (`$(el).val().trigger('change')` / `selectpicker('val')` / direct
+  DOM); reads back the visible widget text and verifies match. Solves the
+  silent server-validation rejection that catches every modern web form.
+- **`verify_action(action, expect_url_change=, expect_url_substring=,
+  expect_notice_substring=, expect_no_notice_substring=, timeout=)`** —
+  wraps a callable, polls page state, returns a structured outcome dict.
+  Replaces the "trust ok=True from the function return" anti-pattern.
+- **`page_info()` returns `session_signals`** — `header_text`, `breadcrumb`,
+  `role_badge`, `account_text`. Surfaces who the page thinks the user is on
+  every observation, so role-context drift can't go unnoticed.
+- **Audit-log hygiene** — internal probes (`wait_for_load`,
+  `wait_for_element`, `click_at_xy` debug overlay) now use `_runtime_evaluate`
+  directly instead of routing through audited `js()`. Forensics signal:noise
+  improved.
+
+### Added — Sprint 2: per-user shadow cache (the keystone learn-and-grow primitive)
+
+- **`autotrace(host, intent)`** context manager — records every
+  `@_trace.record`-decorated primitive call to
+  `~/.browser-harness/learn/<host>/<intent>.json`. Saves on clean exit;
+  discards on exception. Thread-local recorder; nested decorated calls are
+  suppressed (only outer call recorded).
+- **`replay_skill(host, intent)`** — re-runs every recorded step
+  deterministically against the helpers module. Returns
+  `{ok, completed_steps, total_steps, failure, elapsed}`. Bumps
+  `success_count` + `last_used_at` on success.
+- **`list_traces(host=None)`** — discovery surface for what the agent has
+  learned for which sites.
+- **12 primitives decorated with `@_trace.record`**: `goto_url`, `new_tab`,
+  `click_at_xy`, `set_select`, `fill_input`, `type_text`, `press_key`,
+  `dispatch_key`, `upload_file`, `wait_for_load`, `wait_for_element`,
+  `wait_for_network_idle`. Read-only / observation primitives intentionally
+  not decorated.
+- **First codified domain skill: gdgoenka.com** — README, prose recipe, and
+  two Python skills (read-only birthday list + Compose+Send flow).
+
+### Added — Sprint 3: auto-codification + trust-layer policy
+
+- **Auto-codification** — after a trace's `success_count` crosses
+  `BH_CODIFY_THRESHOLD` (default 3), the harness auto-promotes the trace
+  from JSON cache to a committable Python skill at
+  `agent-workspace/domain-skills/<host>/<intent>.py`. Generated source
+  includes YAML frontmatter (host, intent, steps_skipped, last_verified,
+  success_count, source_trace, auto_codified). Hand-authored skills are
+  NEVER overwritten unless `force=True`.
+- **`bh-policy.toml` trust layer** — per-host policy file (TOML) gating the
+  existing `http_get` and `js` guardrails. Sections: `[http_get]`
+  `allow_cross_origin_to`, `[js]` `allow_sensitive_on`, `[auth_walls]`
+  `domains`, `[skills]` (reserved), `[network] local_only`. Resolution:
+  `$BH_POLICY_FILE` → `./bh-policy.toml` → `~/.browser-harness/policy.toml`.
+  Mtime-based auto-invalidation. Glob matching via `fnmatch`.
+
+### Added — Sprint 4: skill registry pipeline
+
+- **`list_skills()`** — enumerates every codified skill with metadata.
+- **`validate_skill(host, intent)`** — pre-publish gate: required frontmatter
+  keys, `ast.parse`, **19 secret patterns** (BROWSER_USE_API_KEY, password=,
+  api_key=, secret=, access_token=, Bearer, Anthropic sk-ant-, OpenAI sk-,
+  JWT, AWS, GitHub ghp/gho/ghu/ghs/ghr/github_pat_, Google API/Firebase AIza,
+  Google OAuth ya29., Slack xox*, GCP private-key blocks, fill_input on
+  password fields, Twilio SK*).
+- **`package_skill(host, intent)`** — produces a publish-ready directory with
+  `skill.py` (sanitized — `$HOME` → `~`), `trace.json` (sanitized —
+  `codified_path` stripped, `source_trace` rewritten), and `manifest.json`
+  with sha256, byte/line counts, packaged_at, sanitized frontmatter.
+- **`publish_skill(host, intent, dry_run=True)`** — defaults to dry-run;
+  prints manual git steps. With `dry_run=False` and `gh` CLI installed, forks
+  the registry repo, creates a branch, copies the package, commits, pushes,
+  opens a PR. Returns `{ok, dry_run, package_dir, manifest, instructions|pr_url}`.
+- **`docs/registry-template/`** — drop-in template for any registry repo:
+  `.github/workflows/skill-verify.yml` (PR gate with manifest sha256 check,
+  frontmatter validation, ast.parse, secret scan; optional sandbox replay
+  job) plus README documenting the trust model.
+
+### Added — Sprint 5: multi-Chromium fan-out + EU-friendly local-only mode
+
+- **`detect_browsers()`** — enumerates installed Chromium variants on macOS
+  (Chrome / Brave / Edge / Arc / Chromium / Comet / Dia), Linux (Chrome /
+  Brave / Edge / Chromium), and Windows (Chrome / Brave / Edge).
+  Distinguishes "installed" (binary present) from "has leftover profile".
+- **`find_free_port(start=9222, end=9322)`** — picks a debug port not
+  already bound. Required for parallel sessions.
+- **`launch_browser(name, port=, profile_dir=, headless=, fresh_profile=,
+  extra_args=)`** — spawns a fresh Chromium-variant instance with
+  `--remote-debugging-port` and a chosen `--user-data-dir`. Returns
+  `{pid, port, name, binary, profile_dir, cdp_url, warning?}`. Tracks
+  PID + tempdir for atexit cleanup. Detects the default-profile
+  single-instance lock and surfaces a `warning` field.
+- **`kill_browser(pid)`** — explicit cleanup helper for mid-process teardown.
+- **`BH_LOCAL_ONLY=1`** (or `[network] local_only = true`) — asserts no
+  harness-initiated network egress beyond user-driven page navigations.
+  Disables `start_remote_daemon`, the GitHub release check in
+  `print_update_banner`, the fetch-use proxy fallback in `http_get`, and
+  forces `publish_skill(dry_run=False)` to dry-run with
+  `reason="local_only_forced_dry_run"`. The GDPR / DSA Article 28 wedge.
+- **`docs/data-flow.md`** — public answer to "what data leaves my machine?".
+  Tables for read surfaces, write surfaces, the three named exits
+  (Browser-Use Cloud, GitHub release check, skill registry), what stays
+  local, and the local-only contract.
+
+### Fixed — 9 P0/P1 findings from a 4-auditor council review
+
+- **Nested decorator double-record.** `new_tab` calls `goto_url`; both
+  `@_trace.record` decorated → single agent call recorded both → replay
+  double-executed. Fixed via depth counter in `_state.depth`.
+- **`publish_skill(dry_run=False)` bypassed `BH_LOCAL_ONLY=1`.** Force-converts
+  to dry-run with `reason="local_only_forced_dry_run"`.
+- **`package_skill` manifest leaked `$HOME`.** Sanitize manifest's
+  frontmatter values, not just the source.
+- **`autotrace.__exit__` silently swallowed save failures.** Now writes a
+  WARNING to stderr with host/intent + the exception message.
+- **Secret scanner gaps.** Expanded from 9 to 19 patterns (Anthropic,
+  Firebase/GCP, Slack, additional GitHub formats, GCP private keys,
+  fill_input password-field detection, Twilio).
+- **`launch_browser` tempdir + subprocess leak.** atexit hook +
+  `_OWNED_PIDS`/`_TEMP_PROFILES` trackers; public `kill_browser(pid)` helper.
+- **`_extract_frontmatter` regex anchored at byte 0.** Now `re.search` on
+  first 2KB; tolerant of shebang, encoding cookies, `from __future__`.
+- **`bh-policy.toml.example` missing `[network]` section.** Added with
+  explanatory comments.
+- **`wait_for_load(auto_handle_dialogs)` had zero unit tests.** Three tests
+  added covering accept, cancel, default-no-op paths.
+
+### Polished
+
+- **`_policy._cached` mtime-based auto-invalidation** — long-running daemons
+  pick up `bh-policy.toml` edits without an explicit `reload_policy()` call.
+- **`_audit._log_path()`** — resolves at call time. Supports `$BH_AUDIT_LOG`
+  env override + tests that monkeypatch `HOME`.
+- **`launch_browser` default-profile lock detection** — checks for
+  `SingletonLock` in the profile dir before spawning; returns
+  `warning="default_profile_already_in_use"` so callers can fail loud.
+- **`_extract_frontmatter` tolerates colons inside values** (URLs, paths,
+  notes with `topic:42`-style refs survive).
+- **18 additional coverage tests** for the previously-untested paths flagged
+  by Auditor C: `list_traces` host-filter, `replay_skill` unknown-function /
+  step-exception / corrupt-JSON paths, `autotrace` nested-restoration,
+  `codify_trace` empty-steps and malformed-JSON, `auto_codify_if_ready`
+  no-trace, `validate_skill` syntax-error, `publish_skill`
+  gh-not-installed, `launch_browser` headless flag + default-profile
+  warning, env-vs-policy precedence, `policy_path` lazy / none cases,
+  policy mtime auto-invalidation, frontmatter-with-colons.
+
+### Known limitations (deferred — fix coming)
+
+- `find_free_port` has a TOCTOU race: bind/close, then `launch_browser`
+  re-uses the port. Brief window where another process can grab it. Low
+  risk in practice.
+- `_safe_jsonable` falls back to `repr()` for unknown arg types — replay
+  passes the repr-string, target function fails with the wrong type. Not
+  user-reachable from public helpers but worth documenting.
+- `_extract_frontmatter` is a line-based parser, not real YAML. Lists
+  (`tags: [a, b]`), nested values, and multi-line strings are silently
+  treated as opaque strings.
+- `launch_browser` Linux/Windows binary tables aren't live-tested
+  (only macOS Chrome installed in dev env).
+- Daemon banner showing community skills for hosts visited recently —
+  not yet implemented.
+
 ## [0.2.0] — 2026-05-03
 
 ### Added

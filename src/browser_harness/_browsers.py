@@ -209,8 +209,19 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
       extra_args:   extra CLI flags to append
       fresh_profile: if True, use a fresh empty user-data-dir under tempfile.gettempdir()
 
-    Returns {pid, port, name, binary, profile_dir, cdp_url}. Does NOT block —
-    caller polls the cdp_url + /json/version to know when the browser is ready.
+    Returns {pid, port, name, binary, profile_dir, cdp_url, warning?}. Does NOT
+    block — caller polls the cdp_url + /json/version to know when the browser
+    is ready.
+
+    KNOWN GOTCHA — default profile single-instance lock:
+        Chromium variants enforce single-instance per --user-data-dir. If you
+        launch_browser without fresh_profile=True AND your existing browser is
+        already running against the standard profile, the new process attaches
+        to the existing window (delivering the URL there) and exits silently.
+        --remote-debugging-port is then NOT bound to the new PID; cdp_url won't
+        respond. This function emits warning="default_profile_already_in_use"
+        when it detects the standard profile is in use; pass fresh_profile=True
+        to avoid the lock entirely (recommended for parallel sessions).
     """
     table = _table_for_platform()
     if name not in table:
@@ -236,6 +247,17 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
     if extra_args:
         cmd.extend(extra_args)
 
+    # Detect the single-instance lock footgun BEFORE launching: if we're about
+    # to use the standard profile path AND another browser is currently running
+    # against it, the launch will silently no-op. Best-effort detection.
+    warning = None
+    if not fresh_profile and profile and profile == info.get("profile"):
+        # Check for the SingletonLock file Chromium drops in its profile dir
+        for marker in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+            if (Path(profile) / marker).exists():
+                warning = "default_profile_already_in_use"
+                break
+
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
@@ -247,7 +269,7 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
     _OWNED_PIDS.append(proc.pid)
     if fresh_profile and not profile_dir:
         _TEMP_PROFILES.append(profile)
-    return {
+    result = {
         "pid": proc.pid,
         "port": port,
         "name": name,
@@ -255,3 +277,6 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
         "profile_dir": profile or "(none)",
         "cdp_url": f"http://127.0.0.1:{port}",
     }
+    if warning:
+        result["warning"] = warning
+    return result

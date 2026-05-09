@@ -54,33 +54,47 @@ def _candidate_paths():
 
 _cached = None
 _cached_path = None
+_cached_mtime = None
 
 
 def reload_policy():
     """Force-reload the policy file. Returns (policy_dict, path_or_None)."""
-    global _cached, _cached_path
+    global _cached, _cached_path, _cached_mtime
     _cached = None
     _cached_path = None
+    _cached_mtime = None
     for path in _candidate_paths():
         if path.is_file():
             try:
                 with open(path, "rb") as f:
                     _cached = tomllib.load(f)
                 _cached_path = path
+                try: _cached_mtime = path.stat().st_mtime
+                except Exception: _cached_mtime = None
                 return _cached, _cached_path
             except Exception as e:
                 print(f"[browser-harness] policy file {path} unreadable: {e}", file=sys.stderr)
                 continue
     _cached = {}
     _cached_path = None
+    _cached_mtime = None
     return _cached, _cached_path
 
 
 def _policy():
-    """Lazy load. Returns the cached policy dict (possibly empty)."""
+    """Lazy load + mtime-based invalidation. If the policy file on disk has
+    been edited since we cached it, transparently reload."""
     global _cached
     if _cached is None:
         reload_policy()
+        return _cached or {}
+    # Auto-invalidate on file mtime change (long-running daemons + edits)
+    if _cached_path and _cached_mtime is not None:
+        try:
+            current_mtime = _cached_path.stat().st_mtime
+            if current_mtime != _cached_mtime:
+                reload_policy()
+        except Exception: pass
     return _cached or {}
 
 

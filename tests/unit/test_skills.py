@@ -270,6 +270,54 @@ def test_secret_scanner_blocks_fill_input_password(tmp_path, monkeypatch):
     assert any("fill_input" in e or "secret" in e.lower() for e in val["errors"])
 
 
+def test_validate_skill_syntax_error(tmp_path, monkeypatch):
+    """Skill with valid frontmatter but broken Python must be flagged."""
+    bad_src = '''"""---
+host: example.com
+intent: visit_homepage
+steps_skipped: 1
+last_verified: 2026-05-09
+---
+"""
+def visit_homepage(:  # syntax error
+    pass
+'''
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("syntax error" in e.lower() for e in val["errors"])
+
+
+def test_publish_skill_live_gh_not_installed(tmp_path, monkeypatch):
+    """When dry_run=False but gh CLI missing, must downgrade to dry-run with reason."""
+    ws = _seed_workspace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("BH_SKILLS_REGISTRY", "myorg/skills")
+    monkeypatch.delenv("BH_LOCAL_ONLY", raising=False)
+    monkeypatch.setattr(_skills.shutil, "which", lambda name: None)
+    result = _skills.publish_skill("example.com", "visit_homepage", dry_run=False)
+    assert result["ok"] is True
+    assert result["dry_run"] is True
+    assert result["reason"] == "gh_not_installed"
+
+
+def test_extract_frontmatter_preserves_colons_in_values():
+    """source_trace: /path/with/colons:and-stuff must keep the full value."""
+    src = '''"""---
+host: example.com
+intent: demo
+steps_skipped: 1
+last_verified: 2026-05-09
+source_trace: ~/.browser-harness/learn/example.com/demo.json
+notes: see KB:topic-42 for details
+---
+"""'''
+    fm = _skills._extract_frontmatter(src)
+    assert fm["source_trace"] == "~/.browser-harness/learn/example.com/demo.json"
+    assert fm["notes"] == "see KB:topic-42 for details"
+
+
 def test_secret_scanner_blocks_private_key_block(tmp_path, monkeypatch):
     bad_src = SAMPLE_SKILL_SRC + '\nKEY = """-----BEGIN PRIVATE KEY-----\\nABC...\\n-----END PRIVATE KEY-----"""\n'
     ws = _seed_workspace(tmp_path, src=bad_src)

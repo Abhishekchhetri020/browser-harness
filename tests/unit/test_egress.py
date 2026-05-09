@@ -71,3 +71,13 @@ def test_print_update_banner_silent_under_local_only(monkeypatch, capsys):
     # Local-only mode skips even checking for updates — output must be empty
     assert captured.err == ""
     assert captured.out == ""
+
+
+def test_is_local_only_env_wins_over_policy(tmp_path, monkeypatch):
+    """When env says =1 AND policy says false, env must win (it short-circuits)."""
+    p = tmp_path / "p.toml"
+    p.write_text("[network]\nlocal_only = false\n")
+    monkeypatch.setenv("BH_POLICY_FILE", str(p))
+    monkeypatch.setenv("BH_LOCAL_ONLY", "1")
+    _policy.reload_policy()
+    assert _egress.is_local_only() is True

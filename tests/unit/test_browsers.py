@@ -96,6 +96,43 @@ def test_owned_pids_tracked_after_launch(monkeypatch):
     assert any("bh-chrome-" in p for p in _browsers._TEMP_PROFILES)
 
 
+def test_launch_browser_headless_flag_in_command(monkeypatch):
+    """Audit C: verify --headless=new ends up in the spawned command."""
+    captured = {}
+    class FakeProc:
+        def __init__(self): self.pid = 23456
+    def fake_popen(cmd, **kw):
+        captured["cmd"] = cmd
+        return FakeProc()
+    monkeypatch.setattr(_browsers.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
+        "chrome": {"binary": "/fake/chrome", "profile": "/fake/profile", "installed": True}
+    })
+    _browsers._OWNED_PIDS.clear()
+    info = _browsers.launch_browser("chrome", port=49251, headless=True, fresh_profile=True)
+    assert info["pid"] == 23456
+    assert "--headless=new" in captured["cmd"]
+    assert "--remote-debugging-port=49251" in captured["cmd"]
+
+
+def test_launch_browser_warns_on_default_profile_lock(tmp_path, monkeypatch):
+    """Default-profile single-instance gotcha: when SingletonLock exists in
+    the profile, the function must surface a `warning` field."""
+    profile_dir = tmp_path / "default_profile"
+    profile_dir.mkdir()
+    (profile_dir / "SingletonLock").write_text("locked")
+
+    class FakeProc:
+        def __init__(self): self.pid = 34567
+    monkeypatch.setattr(_browsers.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
+        "chrome": {"binary": "/fake/chrome", "profile": str(profile_dir), "installed": True}
+    })
+    _browsers._OWNED_PIDS.clear()
+    info = _browsers.launch_browser("chrome", port=49252, fresh_profile=False)
+    assert info.get("warning") == "default_profile_already_in_use"
+
+
 def test_launch_browser_raises_when_not_installed(monkeypatch):
     monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
         "brave": {"binary": None, "profile": None, "installed": False}

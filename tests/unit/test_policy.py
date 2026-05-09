@@ -77,6 +77,40 @@ def test_is_auth_wall_user_override(tmp_path, monkeypatch):
     assert _policy.is_auth_wall("https://accounts.google.com/signin") is False
 
 
+def test_policy_path_returns_none_when_no_file(tmp_path, monkeypatch):
+    """Audit C: policy_path() returns None when no policy file exists anywhere."""
+    monkeypatch.setenv("BH_POLICY_FILE", str(tmp_path / "does-not-exist.toml"))
+    _policy.reload_policy()
+    assert _policy.policy_path() is None
+
+
+def test_policy_path_returns_loaded_path(tmp_path, monkeypatch):
+    p = tmp_path / "p.toml"
+    p.write_text("[http_get]\nallow_cross_origin_to = []\n")
+    monkeypatch.setenv("BH_POLICY_FILE", str(p))
+    _policy.reload_policy()
+    assert _policy.policy_path() == p
+
+
+def test_policy_auto_invalidates_on_mtime_change(tmp_path, monkeypatch):
+    """Audit P2: policy file edits mid-process should be picked up automatically."""
+    import time as _t
+    p = tmp_path / "p.toml"
+    p.write_text('[http_get]\nallow_cross_origin_to = ["original.example"]\n')
+    monkeypatch.setenv("BH_POLICY_FILE", str(p))
+    _policy.reload_policy()
+    assert _policy.http_get_cross_origin_allowed("original.example") is True
+    # Edit the file
+    _t.sleep(0.05)  # ensure mtime changes
+    p.write_text('[http_get]\nallow_cross_origin_to = ["changed.example"]\n')
+    import os as _os
+    new_mtime = _os.path.getmtime(p) + 1
+    _os.utime(p, (new_mtime, new_mtime))  # bump mtime explicitly
+    # Next query should auto-reload
+    assert _policy.http_get_cross_origin_allowed("changed.example") is True
+    assert _policy.http_get_cross_origin_allowed("original.example") is False
+
+
 def test_malformed_toml_falls_through_to_defaults(tmp_path, monkeypatch, capsys):
     p = tmp_path / "broken.toml"
     p.write_text("this is not = valid toml [")

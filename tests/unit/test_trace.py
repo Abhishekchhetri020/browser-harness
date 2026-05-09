@@ -171,3 +171,92 @@ def test_autotrace_save_failure_warns_to_stderr(tmp_path, monkeypatch, capsys):
     assert "WARNING" in captured.err
     assert "err.test/boom" in captured.err
     assert "disk full" in captured.err
+
+
+# --- Auditor C coverage gaps ---
+
+def test_list_traces_all_hosts(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    (tmp_path / "h1.test").mkdir()
+    (tmp_path / "h1.test" / "intent_a.json").write_text(
+        json.dumps({"steps":[{"i":0,"fn":"x","args":[],"kwargs":{}}], "success_count":2}))
+    (tmp_path / "h2.test").mkdir()
+    (tmp_path / "h2.test" / "intent_b.json").write_text(
+        json.dumps({"steps":[{"i":0,"fn":"y","args":[],"kwargs":{}}], "success_count":1}))
+    out = _trace.list_traces()
+    assert len(out) == 2
+    hosts = {t["host"] for t in out}
+    assert hosts == {"h1.test", "h2.test"}
+
+
+def test_list_traces_single_host(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    (tmp_path / "h1.test").mkdir()
+    (tmp_path / "h1.test" / "intent_a.json").write_text(
+        json.dumps({"steps":[], "success_count":1}))
+    (tmp_path / "h2.test").mkdir()
+    (tmp_path / "h2.test" / "intent_b.json").write_text(
+        json.dumps({"steps":[], "success_count":1}))
+    out = _trace.list_traces(host="h1.test")
+    assert len(out) == 1
+    assert out[0]["host"] == "h1.test"
+
+
+def test_replay_skill_unknown_function_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    (tmp_path / "site.test").mkdir()
+    (tmp_path / "site.test" / "demo.json").write_text(json.dumps({
+        "version": 1, "steps": [{"i": 0, "fn": "nonexistent_fn", "args": [], "kwargs": {}}],
+    }))
+    fake = types.ModuleType("fake")
+    result = _trace.replay_skill("site.test", "demo", helpers_module=fake)
+    assert result["ok"] is False
+    assert "unknown function" in result["failure"]
+    assert "nonexistent_fn" in result["failure"]
+
+
+def test_replay_skill_step_exception_records_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    (tmp_path / "site.test").mkdir()
+    (tmp_path / "site.test" / "demo.json").write_text(json.dumps({
+        "version": 1, "steps": [
+            {"i": 0, "fn": "step_a", "args": ["x"], "kwargs": {}},
+            {"i": 1, "fn": "step_b", "args": [], "kwargs": {}},
+        ],
+    }))
+    fake = types.ModuleType("fake")
+    fake.step_a = lambda x: None
+    fake.step_b = lambda: (_ for _ in ()).throw(RuntimeError("kaboom"))
+    result = _trace.replay_skill("site.test", "demo", helpers_module=fake)
+    assert result["ok"] is False
+    assert result["completed_steps"] == 1
+    assert "step 1" in result["failure"]
+    assert "kaboom" in result["failure"]
+
+
+def test_replay_skill_corrupt_trace_json(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+    (tmp_path / "site.test").mkdir()
+    (tmp_path / "site.test" / "demo.json").write_text("{ not json")
+    result = _trace.replay_skill("site.test", "demo", helpers_module=types.ModuleType("empty"))
+    assert result["ok"] is False
+    assert result["failure"].startswith("trace_unreadable")
+
+
+def test_autotrace_nested_restores_outer_recorder(tmp_path, monkeypatch):
+    """An inner autotrace replaces the outer recorder; on exit the outer must be restored."""
+    monkeypatch.setenv("BH_LEARN_DIR", str(tmp_path))
+
+    @_trace.record
+    def fn(label): return label
+
+    with _trace.autotrace("outer.test", "main"):
+        fn("a")  # recorded in outer
+        with _trace.autotrace("inner.test", "sub"):
+            fn("b")  # recorded in inner
+        fn("c")  # must be recorded back in outer
+
+    outer = json.loads((tmp_path / "outer.test" / "main.json").read_text())
+    inner = json.loads((tmp_path / "inner.test" / "sub.json").read_text())
+    assert [s["args"][0] for s in outer["steps"]] == ["a", "c"]
+    assert [s["args"][0] for s in inner["steps"]] == ["b"]

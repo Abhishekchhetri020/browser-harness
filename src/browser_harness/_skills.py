@@ -84,16 +84,24 @@ def _extract_frontmatter(src):
     Skill format: a `\"\"\"---\\n...---` block near the top. Tolerant of
     leading shebang, encoding cookies, blank lines, and `from __future__`
     imports — we search the first 2KB instead of anchoring at byte 0.
-    Returns dict or {}."""
+    Values are NOT real YAML — they're str/int/bool. Colons inside values
+    (e.g. URLs, paths, time strings) survive because we partition on the
+    FIRST colon only. Returns dict or {}."""
     m = re.search(r'"""---\n(.*?)\n---', src[:2000], re.DOTALL)
     if not m:
         return {}
     out = {}
     for line in m.group(1).splitlines():
+        # Lines starting with whitespace continue the previous value (YAML-ish list/multi-line).
+        # We don't support those; skip to avoid silently capturing only a fragment.
+        if not line or line.startswith((" ", "\t", "-", "#")):
+            continue
         if ":" not in line:
             continue
-        k, _, v = line.partition(":")
+        k, _, v = line.partition(":")  # partition on FIRST colon — values can contain ':'
         k, v = k.strip(), v.strip().strip('"').strip("'")
+        if not k:
+            continue
         try:
             out[k] = int(v)
         except ValueError:
