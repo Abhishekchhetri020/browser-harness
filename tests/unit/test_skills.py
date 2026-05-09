@@ -1,0 +1,192 @@
+"""Tests for browser_harness._skills: validate, package, publish (dry-run)."""
+import ast
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from browser_harness import _skills
+
+
+SAMPLE_SKILL_SRC = '''"""---
+host: example.com
+intent: visit_homepage
+steps_skipped: 3
+last_verified: 2026-05-09
+success_count: 4
+auto_codified: true
+---
+
+Auto-codified test skill."""
+from browser_harness.helpers import goto_url, wait_for_load
+
+
+def visit_homepage():
+    """Replay."""
+    goto_url('https://example.com')
+    wait_for_load(timeout=15)
+'''
+
+
+def _seed_workspace(tmp_path, src=SAMPLE_SKILL_SRC, host="example.com", intent="visit_homepage"):
+    ws = tmp_path / "ws"
+    sd = ws / "domain-skills" / host
+    sd.mkdir(parents=True)
+    (sd / f"{intent}.py").write_text(src)
+    return ws
+
+
+def _seed_trace(tmp_path, host="example.com", intent="visit_homepage"):
+    learn = tmp_path / "learn"
+    td = learn / host
+    td.mkdir(parents=True)
+    (td / f"{intent}.json").write_text(json.dumps({
+        "version": 1, "host": host, "intent": intent,
+        "success_count": 4,
+        "steps": [
+            {"i": 0, "fn": "goto_url", "args": ["https://example.com"], "kwargs": {}, "elapsed": 0.1},
+            {"i": 1, "fn": "wait_for_load", "args": [], "kwargs": {"timeout": 15}, "elapsed": 0.5},
+        ],
+        "codified_path": str(tmp_path / "ws" / "domain-skills" / host / f"{intent}.py"),
+        "source_trace": str(tmp_path / "learn" / host / f"{intent}.json"),
+    }))
+    return learn
+
+
+def test_list_skills_returns_codified_metadata(tmp_path, monkeypatch):
+    ws = _seed_workspace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    out = _skills.list_skills()
+    assert len(out) == 1
+    s = out[0]
+    assert s["host"] == "example.com"
+    assert s["intent"] == "visit_homepage"
+    assert s["ext"] == ".py"
+    assert s["auto_codified"] is True
+    assert s["steps_skipped"] == 3
+
+
+def test_validate_skill_passes_clean(tmp_path, monkeypatch):
+    ws = _seed_workspace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is True
+    assert val["errors"] == []
+    assert val["frontmatter"]["host"] == "example.com"
+    assert val["frontmatter"]["intent"] == "visit_homepage"
+
+
+def test_validate_skill_missing_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(tmp_path))
+    val = _skills.validate_skill("nope.test", "ghost")
+    assert val["ok"] is False
+    assert "skill not found" in val["errors"][0]
+
+
+def test_validate_skill_blocks_secret_leaks(tmp_path, monkeypatch):
+    bad_src = SAMPLE_SKILL_SRC + '\n\nAPI_KEY = "sk-abcdefghijklmnopqrstuvwxyz12345"\n'
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    # Should match either OpenAI sk- pattern or generic api_key= pattern
+    joined = " ".join(val["errors"])
+    assert "secret" in joined or "api_key" in joined.lower() or "sk-" in joined.lower()
+
+
+def test_validate_skill_blocks_bearer_token(tmp_path, monkeypatch):
+    bad_src = SAMPLE_SKILL_SRC.replace(
+        "Auto-codified test skill.",
+        "Auto-codified test skill.\nHEADER = 'Authorization: Bearer abc123def456ghi789jkl012mno345pqr'",
+    )
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("Bearer" in e for e in val["errors"])
+
+
+def test_validate_skill_warns_on_missing_frontmatter(tmp_path, monkeypatch):
+    bad_src = "def x(): pass\n"
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    val = _skills.validate_skill("example.com", "visit_homepage")
+    assert val["ok"] is False
+    assert any("frontmatter" in e for e in val["errors"])
+
+
+def test_package_skill_writes_files_and_manifest(tmp_path, monkeypatch):
+    ws = _seed_workspace(tmp_path)
+    learn = _seed_trace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    pkg = _skills.package_skill("example.com", "visit_homepage", output_dir=tmp_path / "pkg")
+    assert pkg["ok"] is True
+    pdir = Path(pkg["package_dir"])
+    assert (pdir / "skill.py").exists()
+    assert (pdir / "trace.json").exists()
+    assert (pdir / "manifest.json").exists()
+    manifest = json.loads((pdir / "manifest.json").read_text())
+    assert manifest["host"] == "example.com"
+    assert manifest["intent"] == "visit_homepage"
+    assert manifest["step_count"] == 2
+    assert len(manifest["sha256"]) == 16
+
+
+def test_package_skill_sanitizes_home_path(tmp_path, monkeypatch):
+    home = str(Path.home())
+    src_with_home = SAMPLE_SKILL_SRC.replace(
+        "Auto-codified test skill.",
+        f"Auto-codified test skill.\nsource_trace: {home}/.browser-harness/learn/example.com/visit_homepage.json",
+    )
+    ws = _seed_workspace(tmp_path, src=src_with_home)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    pkg = _skills.package_skill("example.com", "visit_homepage", output_dir=tmp_path / "pkg")
+    assert pkg["ok"] is True
+    out = (Path(pkg["package_dir"]) / "skill.py").read_text()
+    assert home not in out
+    assert "~/.browser-harness" in out
+
+
+def test_publish_skill_dry_run_returns_instructions(tmp_path, monkeypatch):
+    ws = _seed_workspace(tmp_path)
+    learn = _seed_trace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    monkeypatch.delenv("BH_SKILLS_REGISTRY", raising=False)
+    result = _skills.publish_skill("example.com", "visit_homepage", dry_run=True)
+    assert result["ok"] is True
+    assert result["dry_run"] is True
+    assert result["package_dir"]
+    assert any("skill/example.com-visit_homepage" in line for line in result["instructions"])
+
+
+def test_publish_skill_dry_run_with_registry(tmp_path, monkeypatch):
+    ws = _seed_workspace(tmp_path)
+    learn = _seed_trace(tmp_path)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("BH_LEARN_DIR", str(learn))
+    monkeypatch.setenv("BH_SKILLS_REGISTRY", "myorg/my-bh-skills")
+    result = _skills.publish_skill("example.com", "visit_homepage", dry_run=True)
+    assert result["ok"] is True
+    instructions_text = " ".join(result["instructions"])
+    assert "myorg/my-bh-skills" in instructions_text
+
+
+def test_publish_skill_fails_when_validation_fails(tmp_path, monkeypatch):
+    bad_src = SAMPLE_SKILL_SRC + '\nAPI_KEY = "sk-abcdefghijklmnop1234567890qrstuv"\n'
+    ws = _seed_workspace(tmp_path, src=bad_src)
+    monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    result = _skills.publish_skill("example.com", "visit_homepage")
+    assert result["ok"] is False
+    assert result["step"] == "package"
+    assert any("secret" in e.lower() for e in result["errors"])
+
+
+def test_extract_frontmatter_parses_keys():
+    fm = _skills._extract_frontmatter(SAMPLE_SKILL_SRC)
+    assert fm["host"] == "example.com"
+    assert fm["intent"] == "visit_homepage"
+    assert fm["steps_skipped"] == 3
+    assert fm["auto_codified"] is True

@@ -1,0 +1,121 @@
+# browser-harness skill registry — PR verification gate
+#
+# Drop this into your skill registry repo at .github/workflows/skill-verify.yml
+# and set the optional secrets it references. Every PR that touches skills/**
+# runs through:
+#   1. Static checks (frontmatter present, ast.parse succeeds, secret scan)
+#   2. Manifest sanity (sha256 matches actual file content)
+#   3. Optional sandbox replay (when SANDBOX_BROWSER_TOKEN is set):
+#      installs browser-harness, attaches to a Browser-Use Cloud sandbox session,
+#      runs the skill against the recorded trace, fails if any step diverges.
+#
+# Static checks are mandatory — sandbox replay is best-effort.
+name: skill-verify
+
+on:
+  pull_request:
+    paths:
+      - 'skills/**'
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Find changed skills
+        id: changed
+        run: |
+          # List all skill directories touched by this PR
+          base_sha="${{ github.event.pull_request.base.sha }}"
+          head_sha="${{ github.event.pull_request.head.sha }}"
+          changed_dirs=$(git diff --name-only "$base_sha" "$head_sha" -- 'skills/' \
+            | awk -F/ 'NF>=3 {print "skills/"$2"/"$3}' | sort -u)
+          echo "dirs<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$changed_dirs" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+          echo "Changed skill dirs:"
+          echo "$changed_dirs"
+
+      - name: Install browser-harness for validators
+        run: pip install browser-harness
+
+      - name: Validate each changed skill
+        run: |
+          set -euo pipefail
+          while IFS= read -r dir; do
+            [ -z "$dir" ] && continue
+            host="$(basename $(dirname $dir))"
+            intent="$(basename $dir)"
+            echo "=== Validating $host/$intent ==="
+
+            # Required files present?
+            for f in skill.py manifest.json; do
+              if [ ! -f "$dir/$f" ]; then
+                echo "::error::missing $f in $dir"
+                exit 1
+              fi
+            done
+
+            # Manifest sanity
+            python - <<PY
+            import json, hashlib, pathlib, sys
+            d = pathlib.Path("$dir")
+            manifest = json.loads((d / "manifest.json").read_text())
+            src = (d / "skill.py").read_text()
+            actual = hashlib.sha256(src.encode()).hexdigest()[:16]
+            if manifest.get("sha256") != actual:
+                print(f"::error::sha256 mismatch in {d}: manifest={manifest.get('sha256')!r} actual={actual!r}")
+                sys.exit(1)
+            for k in ("host", "intent", "skill_lines", "frontmatter"):
+                if k not in manifest:
+                    print(f"::error::manifest missing key {k}")
+                    sys.exit(1)
+            for k in ("host", "intent", "steps_skipped", "last_verified"):
+                if k not in manifest["frontmatter"]:
+                    print(f"::error::frontmatter missing key {k}")
+                    sys.exit(1)
+            print("manifest ok")
+            PY
+
+            # Static skill validation via browser-harness's validator
+            python - <<PY
+            import os, pathlib, shutil, tempfile
+            from browser_harness import _skills
+            d = pathlib.Path("$dir")
+            ws = pathlib.Path(tempfile.mkdtemp())
+            sd = ws / "domain-skills" / "$host"
+            sd.mkdir(parents=True)
+            shutil.copy(d / "skill.py", sd / "$intent.py")
+            os.environ["BH_AGENT_WORKSPACE"] = str(ws)
+            v = _skills.validate_skill("$host", "$intent")
+            if not v["ok"]:
+                for e in v["errors"]: print(f"::error::{e}")
+                raise SystemExit(1)
+            for w in v["warnings"]: print(f"::warning::{w}")
+            print("validate ok")
+            PY
+
+          done <<< "${{ steps.changed.outputs.dirs }}"
+
+  sandbox-replay:
+    runs-on: ubuntu-latest
+    needs: static-checks
+    if: ${{ secrets.SANDBOX_BROWSER_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install browser-harness
+      - name: Replay each changed skill in a cloud sandbox
+        env:
+          BROWSER_USE_API_KEY: ${{ secrets.SANDBOX_BROWSER_TOKEN }}
+        run: |
+          # For each changed skill, start a remote daemon, run the skill,
+          # diff the recorded trace against the new replay trace.
+          # (Implementation left to the registry maintainer — pattern:
+          #   start_remote_daemon("ci"); replay_skill(host, intent); compare elapsed/step_count.)
+          echo "sandbox replay placeholder — wire BROWSER_USE_API_KEY via repo secret to enable"

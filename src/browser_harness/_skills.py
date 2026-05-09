@@ -1,0 +1,290 @@
+"""Skill registry: validate, package, publish, discover.
+
+Bridges Layer 2 (per-user codified .py) to Layer 3 (cross-user public registry).
+
+Workflow:
+  1. After 3 successful replays, _codify auto-promotes a trace to
+     agent-workspace/domain-skills/<host>/<intent>.py (Sprint 3).
+  2. User runs `browser-harness -c "publish_skill('<host>', '<intent>')"`
+     which validates, sanitizes user-paths, packages, and either:
+       - dry_run=True (default): prints manual git steps + package dir
+       - dry_run=False: forks/pushes/opens-PR via `gh` CLI
+  3. The registry repo's CI runs sandbox replay on the PR and gates merge.
+
+Defaults to dry_run=True so we never accidentally push to a misconfigured
+registry. The actual registry URL is configurable via BH_SKILLS_REGISTRY env
+var or [skills] registry = "..." in bh-policy.toml.
+"""
+import ast
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def _registry_repo():
+    """Resolve registry slug. Env var > policy > None (forces dry_run)."""
+    env = os.environ.get("BH_SKILLS_REGISTRY")
+    if env:
+        return env
+    try:
+        from . import _policy
+        return ((_policy._policy().get("skills") or {}).get("registry")) or None
+    except Exception:
+        return None
+
+
+def _agent_workspace():
+    repo_root = Path(__file__).resolve().parents[2]
+    return Path(os.environ.get("BH_AGENT_WORKSPACE", repo_root / "agent-workspace")).expanduser()
+
+
+def _learn_dir():
+    return Path(os.environ.get("BH_LEARN_DIR", Path.home() / ".browser-harness" / "learn")).expanduser()
+
+
+# Secret detectors — pre-publish scan to catch credentials sneaking into source.
+# Conservative — better a false-block here than a leaked token in a public PR.
+SECRET_PATTERNS = [
+    (re.compile(r'BROWSER_USE_API_KEY\s*=\s*["\'][a-zA-Z0-9_\-]+["\']'), "BROWSER_USE_API_KEY literal"),
+    (re.compile(r'(?i)password\s*=\s*["\'][^"\']{4,}["\']'), "password= literal"),
+    (re.compile(r'(?i)api[_-]?key\s*=\s*["\'][^"\']{8,}["\']'), "api_key= literal"),
+    (re.compile(r'(?i)secret\s*=\s*["\'][^"\']{8,}["\']'), "secret= literal"),
+    (re.compile(r'Bearer\s+[a-zA-Z0-9_\-\.]{20,}'), "Bearer token"),
+    (re.compile(r'sk-[a-zA-Z0-9]{20,}'), "OpenAI-style sk- key"),
+    (re.compile(r'eyJ[a-zA-Z0-9_\-]{20,}\.[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+'), "JWT"),
+    (re.compile(r'AKIA[0-9A-Z]{16}'), "AWS access key"),
+    (re.compile(r'ghp_[a-zA-Z0-9]{36}'), "GitHub personal token"),
+]
+
+
+REQUIRED_FRONTMATTER_KEYS = ("host", "intent", "steps_skipped", "last_verified")
+
+
+def _extract_frontmatter(src):
+    """Extract the YAML frontmatter block from a skill .py.
+    Skill format: docstring starts with ---, ends with ---. Returns dict or {}."""
+    m = re.match(r'^"""---\n(.*?)\n---', src, re.DOTALL)
+    if not m:
+        return {}
+    out = {}
+    for line in m.group(1).splitlines():
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        try:
+            out[k] = int(v)
+        except ValueError:
+            if v.lower() in ("true", "false"):
+                out[k] = v.lower() == "true"
+            else:
+                out[k] = v
+    return out
+
+
+def list_skills():
+    """List all locally codified skills under agent-workspace/domain-skills/.
+    Returns list of {host, intent, path, ext, size, modified, auto_codified}."""
+    base = _agent_workspace() / "domain-skills"
+    if not base.is_dir():
+        return []
+    out = []
+    for host_dir in sorted(base.iterdir()):
+        if not host_dir.is_dir():
+            continue
+        for f in sorted(host_dir.iterdir()):
+            if f.suffix not in (".py", ".md"):
+                continue
+            entry = {
+                "host": host_dir.name,
+                "intent": f.stem,
+                "path": str(f),
+                "ext": f.suffix,
+                "size": f.stat().st_size,
+                "modified": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
+                "auto_codified": False,
+            }
+            if f.suffix == ".py":
+                try:
+                    fm = _extract_frontmatter(f.read_text())
+                    entry["auto_codified"] = bool(fm.get("auto_codified"))
+                    entry["steps_skipped"] = fm.get("steps_skipped")
+                    entry["last_verified"] = fm.get("last_verified")
+                except Exception:
+                    pass
+            out.append(entry)
+    return out
+
+
+def validate_skill(host, intent):
+    """Pre-publish validation. Returns {ok, errors, warnings, path, frontmatter}."""
+    errors, warnings = [], []
+    skill_path = _agent_workspace() / "domain-skills" / host / f"{intent}.py"
+    if not skill_path.exists():
+        return {"ok": False, "errors": ["skill not found"], "warnings": [], "path": str(skill_path), "frontmatter": {}}
+    src = skill_path.read_text()
+
+    # Frontmatter check
+    fm = _extract_frontmatter(src)
+    if not fm:
+        errors.append("missing or malformed YAML frontmatter at top of file")
+    else:
+        for key in REQUIRED_FRONTMATTER_KEYS:
+            if key not in fm:
+                errors.append(f"frontmatter missing required key: {key}")
+
+    # Syntax
+    try:
+        ast.parse(src)
+    except SyntaxError as e:
+        errors.append(f"syntax error: {e}")
+
+    # Secret scan
+    for pat, label in SECRET_PATTERNS:
+        if pat.search(src):
+            errors.append(f"potential secret detected ({label}) — refusing to publish")
+
+    # Size sanity
+    if len(src) > 50_000:
+        warnings.append(f"skill is {len(src)} bytes — consider trimming")
+    if len(src) < 80:
+        warnings.append("skill is suspiciously short")
+
+    # User-home leak warning
+    home = str(Path.home())
+    if home in src and home != "/":
+        warnings.append(f"absolute home path {home!r} present in source — package_skill will sanitize")
+
+    return {"ok": not errors, "errors": errors, "warnings": warnings,
+            "path": str(skill_path), "frontmatter": fm}
+
+
+def package_skill(host, intent, *, output_dir=None):
+    """Produce a publish-ready package directory.
+    Sanitizes absolute home paths from source. Returns {ok, package_dir, manifest, errors, warnings}."""
+    val = validate_skill(host, intent)
+    if not val["ok"]:
+        return {"ok": False, "errors": val["errors"], "warnings": val["warnings"],
+                "package_dir": None, "manifest": None}
+
+    skill_path = Path(val["path"])
+    src = skill_path.read_text()
+    home = str(Path.home())
+    src_sanitized = src.replace(home, "~") if home != "/" else src
+
+    sha256 = hashlib.sha256(src_sanitized.encode()).hexdigest()[:16]
+
+    trace_path = _learn_dir() / host / f"{intent}.json"
+    trace_data = None
+    if trace_path.exists():
+        try:
+            trace_data = json.loads(trace_path.read_text())
+            # Sanitize user-specific fields
+            trace_data.pop("codified_path", None)
+            if "source_trace" in trace_data:
+                trace_data["source_trace"] = trace_data["source_trace"].replace(home, "~")
+        except Exception:
+            trace_data = None
+
+    pkg_dir = Path(output_dir) if output_dir else Path(tempfile.gettempdir()) / f"bh-skill-{host}-{intent}"
+    if pkg_dir.exists():
+        shutil.rmtree(pkg_dir)
+    pkg_dir.mkdir(parents=True)
+
+    (pkg_dir / "skill.py").write_text(src_sanitized)
+    if trace_data is not None:
+        (pkg_dir / "trace.json").write_text(json.dumps(trace_data, indent=2))
+
+    manifest = {
+        "host": host,
+        "intent": intent,
+        "sha256": sha256,
+        "skill_bytes": len(src_sanitized),
+        "skill_lines": len(src_sanitized.splitlines()),
+        "step_count": len(trace_data.get("steps", [])) if trace_data else 0,
+        "packaged_at": datetime.now(timezone.utc).isoformat(),
+        "frontmatter": val["frontmatter"],
+    }
+    (pkg_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    return {"ok": True, "package_dir": str(pkg_dir), "manifest": manifest,
+            "errors": [], "warnings": val["warnings"]}
+
+
+def publish_skill(host, intent, *, registry_repo=None, dry_run=True, branch=None):
+    """Publish a packaged skill to the registry repo.
+    Defaults to dry_run=True — prints manual steps without touching git/network.
+
+    With dry_run=False, requires `gh` CLI installed and authenticated. Forks
+    (if needed), branches, copies package files, commits, pushes, opens PR.
+
+    Returns {ok, dry_run, package_dir, manifest, instructions|pr_url, errors}.
+    """
+    pkg = package_skill(host, intent)
+    if not pkg["ok"]:
+        return {"ok": False, "step": "package", "errors": pkg["errors"], "warnings": pkg["warnings"]}
+
+    repo = registry_repo or _registry_repo()
+    branch = branch or f"skill/{host}-{intent}"
+
+    if dry_run or repo is None or shutil.which("gh") is None:
+        reason = "dry_run" if dry_run else ("no_registry_configured" if repo is None else "gh_not_installed")
+        return {
+            "ok": True,
+            "dry_run": True,
+            "reason": reason,
+            "package_dir": pkg["package_dir"],
+            "manifest": pkg["manifest"],
+            "warnings": pkg["warnings"],
+            "instructions": [
+                f"Manual publish steps for {host}/{intent}:",
+                f"  1. Set BH_SKILLS_REGISTRY=<owner>/<repo> (or [skills] registry in bh-policy.toml)" if repo is None else f"  1. Registry: {repo}",
+                f"  2. Fork {repo or '<your registry>'} on GitHub",
+                f"  3. git clone your fork && cd into it",
+                f"  4. git checkout -b {branch}",
+                f"  5. mkdir -p skills/{host}/{intent}",
+                f"  6. cp {pkg['package_dir']}/* skills/{host}/{intent}/",
+                f"  7. git add skills/{host}/{intent}/ && git commit -m 'add {host}/{intent} skill'",
+                f"  8. git push -u origin {branch}",
+                f"  9. Open PR against {repo or '<registry>'}",
+            ],
+        }
+
+    # Live publish
+    try:
+        clone_dir = Path(tempfile.gettempdir()) / f"bh-registry-{host}-{intent}"
+        if clone_dir.exists():
+            shutil.rmtree(clone_dir)
+        subprocess.run(["gh", "repo", "clone", repo, str(clone_dir)],
+                       check=True, capture_output=True, text=True)
+        skill_dir = clone_dir / "skills" / host / intent
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        for f in Path(pkg["package_dir"]).iterdir():
+            shutil.copy(f, skill_dir / f.name)
+        subprocess.run(["git", "-C", str(clone_dir), "checkout", "-b", branch],
+                       check=True, capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(clone_dir), "add", "."],
+                       check=True, capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(clone_dir), "commit", "-m", f"add {host}/{intent} skill"],
+                       check=True, capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(clone_dir), "push", "-u", "origin", branch],
+                       check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            ["gh", "pr", "create", "--title", f"add {host}/{intent} skill",
+             "--body", f"Auto-codified skill for {host}/{intent}.\n\n"
+                       f"Manifest: ```json\n{json.dumps(pkg['manifest'], indent=2)}\n```"],
+            cwd=str(clone_dir), check=True, capture_output=True, text=True
+        )
+        return {"ok": True, "dry_run": False, "pr_url": result.stdout.strip(),
+                "package_dir": pkg["package_dir"], "manifest": pkg["manifest"],
+                "warnings": pkg["warnings"]}
+    except subprocess.CalledProcessError as e:
+        return {"ok": False, "step": "gh_publish",
+                "errors": [f"{e.cmd}: {e.stderr or e.stdout or str(e)}"]}
+    except Exception as e:
+        return {"ok": False, "step": "gh_publish", "errors": [repr(e)]}

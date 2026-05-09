@@ -740,3 +740,5 @@ from ._trace import autotrace, replay_skill, list_traces  # noqa: E402, F401
 # Sprint 3: auto-codification + trust-layer policy
 from ._codify import codify_trace, auto_codify_if_ready  # noqa: E402, F401
 from ._policy import policy_path, reload_policy, is_auth_wall  # noqa: E402, F401
+# Sprint 4: skill registry — list, validate, package, publish
+from ._skills import list_skills, validate_skill, package_skill, publish_skill  # noqa: E402, F401
