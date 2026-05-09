@@ -418,11 +418,17 @@ def visit_homepage():
 
 def test_skills_banner_returns_one_liner(tmp_path, monkeypatch):
     """v0.5.0: skills_banner returns a status line (or None when nothing
-    interesting to surface)."""
+    interesting to surface). v0.5.3: also clears policy cache + redirects
+    HOME so the test isn't affected by the user's real ~/.browser-harness/policy.toml."""
     ws = _seed_workspace(tmp_path)
     monkeypatch.setenv("BH_AGENT_WORKSPACE", str(ws))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("BH_SKILLS_REGISTRY", raising=False)
-    # Reset cache for the test
+    monkeypatch.delenv("BH_POLICY_FILE", raising=False)
+    from browser_harness import _policy
+    monkeypatch.setattr(_policy, "_cached", None)
+    monkeypatch.setattr(_policy, "_cached_path", None)
+    # Reset banner cache too
     _skills._SKILL_BANNER_CACHE.update(checked_today=False, summary=None, ts=0)
     line = _skills.skills_banner()
     assert line is not None

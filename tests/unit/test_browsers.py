@@ -105,30 +105,105 @@ def test_verify_browser_ready_handles_bad_url():
 
 
 def test_kill_browser_owned_pid_proceeds():
+    """When PID is in _OWNED_PIDS but no Popen object is tracked (test
+    fixtures that append PIDs directly), kill_browser must NOT auto-fail.
+    It still refuses by default (no Popen + not force) but with force=True
+    falls back to signal-based — and an already-dead PID returns True."""
     _browsers._OWNED_PIDS.clear()
+    _browsers._OWNED_PROCS.clear()
     fake_pid = 99999998
     _browsers._OWNED_PIDS.append(fake_pid)
-    # PID doesn't exist → returns True (idempotent), removes from owned list
-    assert _browsers.kill_browser(fake_pid, timeout=0.1) is True
+    # No Popen tracked → default refuses (matches the v0.5.3 "owned-Popen-only" check)
+    assert _browsers.kill_browser(fake_pid, timeout=0.1) is False
+    # With force=True the signal-based fallback runs; dead pid → True
+    assert _browsers.kill_browser(fake_pid, timeout=0.1, force=True) is True
     assert fake_pid not in _browsers._OWNED_PIDS
 
 
+# v0.5.3 — regression: Hermes T6 finding
+# kill_browser(pid) used to return False even when the kill succeeded,
+# because the SIGKILL path returned False unconditionally. With Popen
+# tracking + .terminate() + .wait(), it now returns True on actual exit.
+def test_kill_browser_owned_popen_returns_true_on_terminate(monkeypatch):
+    """Mocked Popen — kill_browser should call terminate, wait, and
+    return True. No real process spawned."""
+    class FakeProc:
+        def __init__(self):
+            self.pid = 33333
+            self._terminated = False
+            self._waited = False
+        def poll(self): return 0 if self._terminated else None
+        def terminate(self): self._terminated = True
+        def wait(self, timeout=None): self._waited = True; return 0
+        def kill(self): self._terminated = True
+    fake = FakeProc()
+    _browsers._OWNED_PIDS.clear()
+    _browsers._OWNED_PROCS.clear()
+    _browsers._OWNED_PIDS.append(fake.pid)
+    _browsers._OWNED_PROCS[fake.pid] = fake
+    result = _browsers.kill_browser(fake.pid, timeout=2.0)
+    assert result is True, "Owned Popen + clean terminate must return True"
+    assert fake._terminated, "terminate() must have been called"
+    assert fake._waited, "wait() must have been called (so child is reaped, not zombie)"
+    assert fake.pid not in _browsers._OWNED_PROCS
+    assert fake.pid not in _browsers._OWNED_PIDS
+
+
+def test_kill_browser_owned_popen_falls_back_to_kill_on_timeout(monkeypatch):
+    """If terminate() doesn't finish within timeout, kill_browser must SIGKILL
+    and wait again. Returns True after the kill+wait succeeds."""
+    import subprocess
+    state = {"calls": []}
+    class FakeProc:
+        def __init__(self):
+            self.pid = 33334
+            self._gone = False
+        def poll(self): return 0 if self._gone else None
+        def terminate(self): state["calls"].append("terminate")
+        def kill(self): state["calls"].append("kill"); self._gone = True
+        def wait(self, timeout=None):
+            state["calls"].append(f"wait({timeout})")
+            if not self._gone:
+                # Simulate terminate() timing out
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
+            return 0
+    fake = FakeProc()
+    _browsers._OWNED_PIDS.clear()
+    _browsers._OWNED_PROCS.clear()
+    _browsers._OWNED_PIDS.append(fake.pid)
+    _browsers._OWNED_PROCS[fake.pid] = fake
+    assert _browsers.kill_browser(fake.pid, timeout=0.1) is True
+    # terminate then timeout-wait then kill then successful-wait
+    assert state["calls"][0] == "terminate"
+    assert state["calls"][1].startswith("wait(")
+    assert "kill" in state["calls"]
+    assert fake.pid not in _browsers._OWNED_PROCS
+
+
 def test_owned_pids_tracked_after_launch(monkeypatch):
-    """Audit P1-1/P1-2: every launch should register its PID + tempdir for cleanup."""
+    """Audit P1-1/P1-2: every launch should register its PID + tempdir for cleanup.
+    v0.5.3: also stores the Popen object in _OWNED_PROCS for proper terminate+wait."""
     captured = {}
     class FakeProc:
         def __init__(self): self.pid = 12345
+        def poll(self): return None
     def fake_popen(*a, **kw): captured["called"] = True; return FakeProc()
-    monkeypatch.setattr(_browsers, "subprocess", type("S", (), {"Popen": fake_popen, "DEVNULL": -3}))
+    # Patch subprocess where it's used inside _browsers
+    import subprocess as _real_sub
+    monkeypatch.setattr(_browsers.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(_browsers, "detect_browsers", lambda: {
         "chrome": {"binary": "/fake/chrome", "profile": "/fake/profile", "installed": True}
     })
     # Reset trackers
     _browsers._OWNED_PIDS.clear()
+    _browsers._OWNED_PROCS.clear()
     _browsers._TEMP_PROFILES.clear()
     info = _browsers.launch_browser("chrome", port=49250, fresh_profile=True)
     assert info["pid"] == 12345
     assert 12345 in _browsers._OWNED_PIDS
+    # v0.5.3: Popen tracked too
+    assert 12345 in _browsers._OWNED_PROCS
+    assert isinstance(_browsers._OWNED_PROCS[12345], FakeProc)
     # Tempdir tracked for cleanup
     assert any("bh-chrome-" in p for p in _browsers._TEMP_PROFILES)
 

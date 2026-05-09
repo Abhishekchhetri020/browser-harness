@@ -139,18 +139,52 @@ def detect_browsers():
     return out
 
 
-# Track tempdirs and pids that this process owns so we can clean them up.
+# Track tempdirs and processes that this process owns so we can clean them up.
 # Long-lived agent processes that spawn many browsers would otherwise leak
 # user-data-dirs and orphan Chrome PIDs.
-_TEMP_PROFILES = []   # paths to remove on exit
-_OWNED_PIDS = []      # pids to terminate on exit
+#
+# v0.5.3 (Hermes T6 audit): we now keep the Popen objects, not just PIDs.
+# Without them, kill_browser() could only fire signals — it couldn't reap the
+# child via wait(), and couldn't reliably confirm the process had terminated.
+# _OWNED_PIDS is preserved as a public list (some tests reference it) but
+# _OWNED_PROCS is the source of truth.
+_TEMP_PROFILES = []     # paths to remove on exit
+_OWNED_PIDS = []        # pids — derived from _OWNED_PROCS, kept for back-compat
+_OWNED_PROCS = {}       # pid -> subprocess.Popen
+
+
+def _terminate_proc(proc, *, timeout=2.0):
+    """Terminate + reap a Popen. Returns True if process is actually gone.
+    Tries graceful SIGTERM first, then SIGKILL after timeout. Always wait()s
+    so the child doesn't linger as a zombie."""
+    try:
+        if proc.poll() is not None:
+            return True   # already gone
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+            return True
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=1.0)
+                return True
+            except subprocess.TimeoutExpired:
+                return False
+    except (ProcessLookupError, OSError):
+        return True
+    except Exception:
+        return False
 
 
 def _cleanup_owned_browsers():
-    """atexit hook: best-effort SIGTERM all PIDs we spawned + rm tempdirs."""
-    for pid in list(_OWNED_PIDS):
-        try: os.kill(pid, signal.SIGTERM)
-        except Exception: pass
+    """atexit hook: terminate + reap every owned Popen + rm tempdirs."""
+    for pid in list(_OWNED_PROCS.keys()):
+        proc = _OWNED_PROCS.pop(pid, None)
+        if proc is not None:
+            _terminate_proc(proc, timeout=1.0)
+        if pid in _OWNED_PIDS:
+            _OWNED_PIDS.remove(pid)
     for path in list(_TEMP_PROFILES):
         try: shutil.rmtree(path, ignore_errors=True)
         except Exception: pass
@@ -164,31 +198,53 @@ def kill_browser(pid, *, timeout=2.0, force=False):
     process actually went away within timeout, False otherwise. Idempotent.
 
     P2-1 (Hermes audit): refuses to kill PIDs this process didn't spawn via
-    launch_browser, unless force=True is passed. Prevents accidental SIGTERM
-    of unrelated local processes if the caller passes a wrong PID."""
-    if pid not in _OWNED_PIDS and not force:
-        return False
-    import time
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
-        return True
-    except Exception:
-        return False
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    launch_browser, unless force=True is passed.
+
+    v0.5.3 (Hermes T6 audit): when we own the Popen, terminate + wait()
+    properly so the child is reaped, and return True on successful exit.
+    The previous implementation only fired signals and returned False
+    unconditionally after the SIGKILL path, leaving the parent unaware that
+    the kill succeeded AND leaving the child as a zombie until parent exits.
+    """
+    proc = _OWNED_PROCS.get(pid)
+    if proc is None:
+        # Not an owned Popen. Refuse unless force=True (P2-1 ownership rule).
+        if not force:
+            return False
+        # Force path: signal-based fallback for non-tracked PIDs (mostly used
+        # by tests that append a fake PID directly to _OWNED_PIDS).
+        import time as _t
         try:
-            os.kill(pid, 0)  # signal 0 = does it exist?
+            os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
             return True
-        time.sleep(0.05)
-    # Hard kill
-    try: os.kill(pid, signal.SIGKILL)
-    except Exception: pass
-    if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
-    return False
+        except Exception:
+            return False
+        deadline = _t.time() + timeout
+        while _t.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
+                return True
+            _t.sleep(0.05)
+        try: os.kill(pid, signal.SIGKILL)
+        except Exception: pass
+        # Confirm the SIGKILL took
+        try:
+            os.kill(pid, 0)
+            return False  # still alive
+        except ProcessLookupError:
+            if pid in _OWNED_PIDS: _OWNED_PIDS.remove(pid)
+            return True
+
+    # Owned-Popen path: use the Popen API for proper terminate+reap
+    ok = _terminate_proc(proc, timeout=timeout)
+    _OWNED_PROCS.pop(pid, None)
+    if pid in _OWNED_PIDS:
+        _OWNED_PIDS.remove(pid)
+    return ok
 
 
 def find_free_port(start=9222, end=9322):
@@ -317,9 +373,12 @@ def launch_browser(name, *, port=None, profile_dir=None, headless=False,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    # Track PID + tempdir for atexit cleanup so this process doesn't leak
-    # browser instances or 50-500MB user-data-dirs on disk.
+    # Track Popen + PID + tempdir for atexit cleanup so this process doesn't
+    # leak browser instances or 50-500MB user-data-dirs on disk.
+    # v0.5.3: store the Popen object (not just the PID) so kill_browser can
+    # terminate + wait() to actually reap the child.
     _OWNED_PIDS.append(proc.pid)
+    _OWNED_PROCS[proc.pid] = proc
     if fresh_profile and not profile_dir:
         _TEMP_PROFILES.append(profile)
     result = {

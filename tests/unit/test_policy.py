@@ -8,11 +8,16 @@ from browser_harness import _policy
 
 @pytest.fixture(autouse=True)
 def isolated_policy(tmp_path, monkeypatch):
-    """Each test runs in a tmp cwd with no inherited policy file and a fresh cache."""
+    """Each test runs in a tmp cwd with no inherited policy file and a fresh cache.
+    v0.5.3: also redirect HOME so the third candidate path
+    `~/.browser-harness/policy.toml` doesn't resolve to a real file the user
+    happens to have on their system."""
     monkeypatch.delenv("BH_POLICY_FILE", raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(_policy, "_cached", None)
     monkeypatch.setattr(_policy, "_cached_path", None)
+    monkeypatch.setattr(_policy, "_cached_mtime", None)
     yield
 
 

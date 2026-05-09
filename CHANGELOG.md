@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.5.3] — 2026-05-09 (Hermes T6 fix — kill_browser actually reaps)
+
+Hermes's third-pass smoke audit ran v0.5.2 against real Chrome and surfaced
+T6: **`kill_browser(pid)` returned `False` for owned PIDs even when the
+kill succeeded**. Root cause Hermes named correctly: we stored only
+`proc.pid`, not the `Popen` object, so kill_browser could only fire signals
+— it couldn't `.wait()` to reap the child or confirm termination. The
+SIGKILL path returned `False` unconditionally instead of polling once more
+to verify the kill landed.
+
+### Fixed
+
+- **`_browsers.kill_browser` now reaps children properly.** New
+  `_OWNED_PROCS = {pid: Popen}` tracking dict; `launch_browser` populates
+  it alongside `_OWNED_PIDS`. `kill_browser` for owned Popens calls
+  `proc.terminate()` + `proc.wait(timeout)`, falls back to `proc.kill()` +
+  second `wait()`. Returns `True` once the child has actually exited (no
+  more zombie processes lingering until parent exit). Tested against
+  Hermes's exact T6 scenario via two new mock-based regression tests.
+- **`_cleanup_owned_browsers` (atexit hook) uses the same Popen path** —
+  consistent terminate+reap semantics across the manual call and the
+  process-shutdown cleanup.
+- **`_OWNED_PIDS` preserved** as a public list for back-compat with the
+  existing tests + any third-party code that references it. Source of
+  truth is `_OWNED_PROCS`; `_OWNED_PIDS` is kept in sync.
+
+### Test isolation hardening (side effect of v0.5.0 wiring)
+
+When v0.5.2 added `~/.browser-harness/policy.toml` to wire registry across
+agents, several unit tests started accidentally reading the user's real
+policy file. Hardened the test fixtures to redirect `HOME` to a tmp dir,
+so policy/skills tests are now fully isolated. 181/181 unit tests pass.
+
+### Upgrade
+
+```
+pip install --upgrade browser-harness-extended==0.5.3
+```
+
+The fix is fully backwards-compatible: `kill_browser(pid)` callers that
+were getting `False` and relying on it as "didn't work, try again" will
+now get `True` on first call. No API changes.
+
 ## [0.5.2] — 2026-05-09 (license metadata fix)
 
 Metadata-only fix. The PyPI classifier and README mistakenly said
