@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.6.0] — 2026-08-24 (upstream v0.1.9 merged; 164 commits)
+
+Full merge of browser-use/browser-harness main into the fork. Fork identity
+(SKILL.md `name: browser`, README, package metadata) preserved; all upstream
+features now available on top of every fork-only feature.
+
+### New from upstream
+- **Session recording + video rendering** (`recorder.py`, `video.py`,
+  `video_render.py`, `telemetry.py`): opt-in action recording
+  (`BH_RECORD=1` / `start_recording()`), MP4 production pipeline with
+  zooms/captions, secret redaction in traces and pixelation of credential
+  fields. CLI: `recordings`, `video init/review/export`.
+- **macOS remote-debugging approval helper** (`macos.py`, `mac-approve`):
+  auto-approves Chrome's "Allow remote debugging?" sheet — kills the #1
+  first-run friction on macOS.
+- **Chrome 144+ permission-pop-up fix**: one persistent CDP connection is
+  reused so Chrome stops re-prompting; stale `DevToolsActivePort` files are
+  no longer trusted.
+- **Named daemon tabs**: reusable named tabs, background tab automation,
+  serialized stale-session recovery.
+- **Auto-launch/reuse Chrome** when closed; tabs the harness didn't open
+  are left alone.
+- **auth.py** Browser Use Cloud device-code login (optional; irrelevant in
+  local-only mode).
+- `paths.py` runtime-dir module, `doctor --fix-snap` (Linux), Helium/Snap
+  Chromium detection, `close_tab()`, UTF-8 hardening, pillow 12.3.0.
+
+### Fork additions on top of the merge
+- `BH_LOCAL_ONLY=1` / `[network] local_only` now force-disables upstream
+  telemetry (`is_enabled()` gates on `_egress.is_local_only()`); status
+  reports `disabled_by_local_only`.
+- MCP surface grows to 33 tools (recording/video/auth commands reachable).
+
+### Compatibility notes
+- Upstream replaced the hand-rolled JS `return`-detector in `js()` with a
+  simpler IIFE-wrap + "Illegal return statement" retry; fork's
+  `@_trace.record` decorators and audit hooks re-applied on top.
+- Test suite: 231 unit tests pass.
+
 ## [0.5.5] — 2026-05-09 (gstack third-pass review: 10 findings closed)
 
 Independent gstack review of the v0.5.2..v0.5.4 patch series surfaced 3
