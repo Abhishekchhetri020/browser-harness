@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.7.0] — 2026-08-24 (Playwright CLI parity pass)
+
+Learned from Playwright (v1.62) and ported the capabilities browser-harness
+lacked. Seven new MCP tools (33 → 40), five new `-c` helpers.
+
+### New helpers + MCP tools
+- **save_pdf()** / `save_pdf` MCP tool — Page.printToPDF export with
+  landscape/print_background/scale options (Playwright `page.pdf()` analog).
+  Verified live in headful Chrome.
+- **export_session()/import_session()** / `export_session`, `import_session`
+  — Playwright storageState analog: cookies for the active origin +
+  localStorage + sessionStorage dumped to JSON and restored into any tab
+  (survives daemon restarts; cookies are live tokens, store accordingly).
+- **block_requests(patterns)** / `block_requests` — Playwright page.route
+  blocking analog via Network.setBlockedURLs; no event-loop needed. Pass []
+  to clear.
+- **allow_downloads(directory)** / `allow_downloads` — Browser-level download
+  routing into a directory.
+- **hover_ref(ref)** / `hover_ref` — CSS :hover menus/tooltips via
+  Input.dispatchMouseEvent mouseMoved at ref center.
+- **drag_ref(source, target|x,y, steps)** / `drag_ref` — stepped mouse drag
+  for sliders, sortables, canvas UIs.
+
+### Not ported (already covered or out of scope)
+- codegen/trace-viewer → fork's autotrace shadow-cache + recording pipeline
+- multi-browser engines (ff/wk) → fork's multi-Chromium fan-out
+- wait_for_element/wait_for_network_idle/iframes/select_option → pre-existing
+
+12 new unit tests in tests/unit/test_playwright_parity.py (243 total).
 ## [0.6.0] — 2026-08-24 (upstream v0.1.9 merged; 164 commits)
 
 Full merge of browser-use/browser-harness main into the fork. Fork identity

@@ -147,6 +147,32 @@ def t_read_ref(ref: str):
     return _ok(read_ref(ref))
 
 
+@tool(
+    "hover_ref",
+    "Hover the mouse over an element ref — triggers CSS :hover menus and tooltips.",
+    {"type": "object", "properties": {"ref": {"type": "string"}}, "required": ["ref"]},
+)
+def t_hover_ref(ref: str):
+    from .snapshot import hover_ref
+    return _ok(hover_ref(ref))
+
+
+@tool(
+    "drag_ref",
+    "Mouse-drag from one element ref to another (or to page coords x/y) — "
+    "sliders, sortables, canvas UIs.",
+    {"type": "object", "properties": {
+        "source": {"type": "string"}, "target": {"type": "string"},
+        "x": {"type": "integer"}, "y": {"type": "integer"},
+        "steps": {"type": "integer"},
+    }, "required": ["source"]},
+)
+def t_drag_ref(source: str, target: str | None = None, x: int | None = None,
+               y: int | None = None, steps: int = 8):
+    from .snapshot import drag_ref
+    return _ok(drag_ref(source, target, x=x, y=y, steps=steps))
+
+
 # --- input ---
 
 
@@ -252,6 +278,69 @@ def t_screenshot(path: str | None = None, full_page: bool = False, max_dim: int 
     from . import helpers as H
     p = H.capture_screenshot(path=path, full=full_page, max_dim=max_dim)
     return _ok({"path": p})
+
+
+@tool(
+    "save_pdf",
+    "Save the current page as a PDF file (Playwright page.pdf() analog).",
+    {"type": "object", "properties": {
+        "path": {"type": "string"}, "landscape": {"type": "boolean"},
+        "print_background": {"type": "boolean"}, "scale": {"type": "number"},
+    }},
+)
+def t_save_pdf(path: str | None = None, landscape: bool = False,
+               print_background: bool = True, scale: float = 1.0):
+    from . import helpers as H
+    p = H.save_pdf(path=path, landscape=landscape,
+                   print_background=print_background, scale=scale)
+    return _ok({"path": p})
+
+
+@tool(
+    "export_session",
+    "Dump the active tab's session state (cookies + localStorage + "
+    "sessionStorage) to a JSON file for later import_session.",
+    {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+)
+def t_export_session(path: str):
+    from . import helpers as H
+    return _ok(H.export_session(path))
+
+
+@tool(
+    "import_session",
+    "Restore a JSON file produced by export_session into the active tab.",
+    {"type": "object", "properties": {
+        "path": {"type": "string"}, "reload_page": {"type": "boolean"},
+    }, "required": ["path"]},
+)
+def t_import_session(path: str, reload_page: bool = True):
+    from . import helpers as H
+    return _ok(H.import_session(path, reload_page=reload_page))
+
+
+@tool(
+    "block_requests",
+    "Block network requests whose URL matches glob patterns (Playwright "
+    "page.route blocking analog), e.g. ['*doubleclick.net*']. Pass [] to clear.",
+    {"type": "object", "properties": {
+        "patterns": {"type": "array", "items": {"type": "string"}},
+    }, "required": ["patterns"]},
+)
+def t_block_requests(patterns: list[str]):
+    from . import helpers as H
+    return _ok(H.block_requests(patterns))
+
+
+@tool(
+    "allow_downloads",
+    "Route subsequent browser downloads into the given directory.",
+    {"type": "object", "properties": {"directory": {"type": "string"}}, "required": ["directory"]},
+)
+def t_allow_downloads(directory: str):
+    from . import helpers as H
+    p = H.allow_downloads(directory)
+    return _ok({"download_dir": p})
 
 
 @tool(

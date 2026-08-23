@@ -221,3 +221,68 @@ def read_ref(ref: str, *, target_id: str | None = None) -> dict:
                     function(){ return this.value !== undefined ? this.value : this.innerText; }
                 """)
     return {"ok": True, "value": (res or {}).get("result", {}).get("value")}
+
+
+def _ref_center(ref: str, target_id: str | None) -> tuple[int, int] | dict:
+    """Scroll a ref into view and return its viewport center coords, or an
+    error dict when the ref is unknown/stale."""
+    obj_id = _resolve_ref_to_object_id(ref, target_id)
+    if obj_id is None:
+        return {"ok": False, "error": f"unknown or stale ref: {ref}"}
+    res = H.cdp("Runtime.callFunctionOn", session_id=target_id,
+                objectId=obj_id, returnByValue=True,
+                functionDeclaration="""
+                    function() {
+                      this.scrollIntoView({block:'center', inline:'center'});
+                      const r = this.getBoundingClientRect();
+                      return {x: r.left + r.width/2, y: r.top + r.height/2};
+                    }
+                """)
+    coords = (res or {}).get("result", {}).get("value")
+    if not coords:
+        return {"ok": False, "error": "could not compute element bounds"}
+    return int(coords["x"]), int(coords["y"])
+
+
+def hover_ref(ref: str, target_id: str | None = None) -> dict:
+    """Hover the mouse over a ref's center (Playwright hover() analog) —
+    triggers CSS :hover menus, tooltips and JS mouseover handlers."""
+    got = _ref_center(ref, target_id)
+    if isinstance(got, dict):
+        return got
+    x, y = got
+    H.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    return {"ok": True, "hovered": ref, "x": x, "y": y}
+
+
+def drag_ref(source_ref: str, target_ref: str | None = None, *,
+             x: int | None = None, y: int | None = None, steps: int = 8,
+             target_id: str | None = None) -> dict:
+    """Mouse drag from source ref's center to target ref's center (or explicit
+    x/y offset in page coords). Works for sliders, sortables and canvas UIs;
+    HTML5-native draggables may need drop events instead."""
+    src = _ref_center(source_ref, target_id)
+    if isinstance(src, dict):
+        return src
+    sx, sy = src
+    if target_ref is not None:
+        dst = _ref_center(target_ref, target_id)
+        if isinstance(dst, dict):
+            return dst
+        ex, ey = dst
+    elif x is not None and y is not None:
+        ex, ey = int(x), int(y)
+    else:
+        return {"ok": False, "error": "provide target_ref or x+y"}
+    steps = max(1, int(steps))
+    H.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=sx, y=sy)
+    H.cdp("Input.dispatchMouseEvent", type="mousePressed", x=sx, y=sy,
+          button="left", clickCount=1)
+    for i in range(1, steps + 1):
+        mx = round(sx + (ex - sx) * i / steps)
+        my = round(sy + (ey - sy) * i / steps)
+        H.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=mx, y=my,
+              button="left", clickCount=1)
+    H.cdp("Input.dispatchMouseEvent", type="mouseReleased", x=ex, y=ey,
+          button="left", clickCount=1)
+    return {"ok": True, "from": [sx, sy], "to": [ex, ey]}

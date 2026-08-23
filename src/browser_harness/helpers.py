@@ -330,6 +330,90 @@ def capture_screenshot(path=None, full=False, max_dim=None):
     return path
 
 
+@_trace.record
+def save_pdf(path=None, landscape=False, print_background=True, scale=1.0):
+    """Save the current page as PDF (Playwright `page.pdf()` analog).
+
+    Returns the written path. Requires a Chrome build whose Page.printToPDF
+    works in the current mode; on failure the CDP error propagates."""
+    path = path or str(ipc._TMP / "page.pdf")
+    r = cdp("Page.printToPDF", landscape=landscape,
+            printBackground=print_background, scale=float(scale))
+    data = base64.b64decode(r["data"])
+    open(path, "wb").write(data)
+    return path
+
+
+# --- session persistence (Playwright storageState analog) ---
+def export_session(path):
+    """Dump the current tab's session state to JSON: cookies for the active
+    origin + localStorage + sessionStorage. Restore later with import_session()
+    (e.g. after a daemon restart or in another Chromium). Cookies contain live
+    session tokens — store the file accordingly."""
+    origin = _runtime_evaluate("location.origin")
+    if isinstance(origin, str):  # some paths return JSON-encoded strings
+        try:
+            origin = json.loads(origin)
+        except ValueError:
+            pass
+    cookies = (cdp("Network.getCookies", urls=[origin]) or {}).get("cookies", [])
+    state = {
+        "origin": origin,
+        "cookies": cookies,
+        "localStorage": json.loads(_runtime_evaluate(
+            "JSON.stringify(Object.fromEntries(Object.entries(localStorage)))") or "{}"),
+        "sessionStorage": json.loads(_runtime_evaluate(
+            "JSON.stringify(Object.fromEntries(Object.entries(sessionStorage)))") or "{}"),
+    }
+    open(path, "w").write(json.dumps(state))
+    return {"ok": True, "path": str(path), "cookies": len(cookies),
+            "localStorage_keys": len(state["localStorage"]),
+            "sessionStorage_keys": len(state["sessionStorage"])}
+
+
+def import_session(path, reload_page=True):
+    """Restore a JSON file produced by export_session() into the current tab:
+    cookies via Network.setCookies, web storage via Runtime.evaluate, then an
+    optional reload so the site picks the session up."""
+    state = json.load(open(path))
+    cookies = state.get("cookies") or []
+    if cookies:
+        cdp("Network.setCookies", cookies=cookies)
+    for store in ("localStorage", "sessionStorage"):
+        items = state.get(store) or {}
+        if not items:
+            continue
+        entries = json.dumps([[str(k), str(v)] for k, v in items.items()])
+        _runtime_evaluate(f"({entries}).forEach(([k,v]) => {store}.setItem(k,v))")
+    if reload_page:
+        cdp("Page.reload")
+        wait_for_load()
+    return {"ok": True, "cookies_restored": len(cookies),
+            "storage_stores": sum(1 for s in ("localStorage", "sessionStorage") if state.get(s))}
+
+
+# --- network shaping (Playwright page.route blocking analog) ---
+@_trace.record
+def block_requests(patterns):
+    """Block network requests whose URL matches any glob pattern, e.g.
+    block_requests(['*doubleclick.net*', '*analytics*']). Blocked requests fail
+    with net::ERR_BLOCKED_BY_CLIENT. Pass [] to clear all blocks."""
+    cdp("Network.enable")
+    cdp("Network.setBlockedURLs", urls=[str(p) for p in patterns])
+    return {"ok": True, "blocked_patterns": list(patterns)}
+
+
+# --- downloads ---
+def allow_downloads(directory):
+    """Route subsequent downloads into `directory` (browser-level; applies to
+    every tab). Returns the absolute directory path."""
+    d = Path(directory).expanduser().resolve()
+    d.mkdir(parents=True, exist_ok=True)
+    cdp("Browser.setDownloadBehavior", behavior="allow",
+        downloadPath=str(d), eventsEnabled=False)
+    return str(d)
+
+
 # --- tabs ---
 def _is_agent_startup_placeholder(title, url):
     url = str(url or "")
