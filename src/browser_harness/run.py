@@ -387,7 +387,12 @@ def _run(args):
     if args and args[0] == "--debug-clicks":
         os.environ["BH_DEBUG_CLICKS"] = "1"
         args = args[1:]
-    if not args and not sys.stdin.isatty():
+    # Fork: keep upstream's removed `-c` one-liner form (docs + agent muscle memory rely on it).
+    if args and args[0] == "-c":
+        if len(args) < 2:
+            sys.exit('Usage: browser-harness -c "print(page_info())"')
+        code = args[1]
+    elif not args and not sys.stdin.isatty():
         code = sys.stdin.read()
         if not code.strip():
             sys.exit(USAGE)
