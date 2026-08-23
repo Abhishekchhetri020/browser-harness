@@ -21,15 +21,18 @@ def test_stdin_executes_code():
     assert stdout.getvalue().strip() == "hello from stdin"
 
 
-def test_c_flag_is_rejected():
-    with patch.object(sys, "argv", ["browser-harness", "-c", "print('old path')"]), \
+def test_c_flag_executes_code():
+    """Fork contract: `-c` one-liner stays supported (upstream removed it;
+    fork docs and agent workflows rely on it)."""
+    with patch.object(sys, "argv", ["browser-harness", "-c", "print('hello from -c')"]), \
          patch("sys.stdin", StringIO("print('ignored')")):
-        try:
-            run.main()
-        except SystemExit as e:
-            assert "browser-harness <<'PY'" in str(e)
-        else:
-            raise AssertionError("-c should be rejected")
+        buf = StringIO()
+        with patch("sys.stdout", buf):
+            try:
+                run.main()
+            except SystemExit as e:
+                assert e.code in (None, 0), str(e)
+    assert "hello from -c" in buf.getvalue()
 
 
 def test_no_args_interactive_stdin_prints_usage():
