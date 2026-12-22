@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.8.0] — 2026-12-23 (upstream v0.1.16 merged)
+
+Merged `browser-use/browser-harness` `v0.1.16` (covering `v0.1.10`–`v0.1.16`)
+while preserving all `v0.7.0` fork extras (Playwright CLI parity, `-c` one-liner
+CLI flag, `BH_LOCAL_ONLY=1` egress guard, `set_select`, `page_info` session
+signals/refs/console/screenshot, `peek_events`, `--health-check`, and fork
+`SKILL.md` identity).
+
+### New from upstream (`v0.1.10`–`v0.1.16`)
+- **Multi-agent shared Chrome & tab ownership (`v0.1.14`):** `BH_OWNER`
+  per-agent tab isolation, single shared local daemon, `name_session`,
+  `mark_tab`, `release_tabs`, `list_browsers`, `use_browser`, `tab-taken` /
+  `tab-closed` guards, `BH_TAB_MARKER=0` opt-out.
+- **macOS & Chrome 153+ fixes (`v0.1.12`, `v0.1.14`):** background cold start
+  (`open -g`) with `Local State` remote-debugging pref, Chrome 153+ sheet
+  support in `mac-approve`, Brave Origin/Edge/Arc support, single pending
+  approval per daemon.
+- **Daemon, IPC & page reliability:** 32 MiB IPC payloads, 30 s nav/`js()`
+  timeouts (`BH_IPC_TIMEOUT`), `page_info()` root-element wait loop,
+  cross-target `wait_for_network_idle()` fix, `BH_OWNER_PID` / `BH_IDLE_TIMEOUT`
+  / `BH_REQUIRE_EXISTING_DAEMON=1`, physical key codes, OS-aware select-all,
+  binary `http_get()`, and `upload_file(target, path)` with `backendNodeId` +
+  cloud fallback.
+- **Security & dependencies:** `pillow==13.0.0` (5 CVE fixes), `mcp==2.2.0`,
+  opt-in `BH_CDP_DENY=tokens`, CDP `?token=` URL preservation, and stripped
+  telemetry (`cli_event` no longer carries scripts, stdout, args, error text, or
+  hostnames).
+
 ## [0.7.0] — 2026-08-24 (Playwright CLI parity pass)
 
 Learned from Playwright (v1.62) and ported the capabilities browser-harness

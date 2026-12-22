@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools==84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "browser-harness"
-version = "0.7.0"
-description = "Extended fork of browser-harness — adds per-user shadow cache (autotrace+replay), auto-codification of skills, bh-policy.toml trust layer, EU-friendly local-only mode, multi-Chromium fan-out, and a community skill registry pipeline. Drop-in compatible with browser-harness v0.3 + much more."
+version = "0.8.0"
+description = "Extended fork of browser-harness (synced with upstream v0.1.16) — adds per-user shadow cache (autotrace+replay), auto-codification of skills, bh-policy.toml trust layer, EU-friendly local-only mode, Playwright CLI parity, multi-Chromium fan-out, and a community skill registry pipeline." 
 readme = "README.md"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}
@@ -27,9 +27,12 @@ classifiers = [
 dependencies = [
     "cdp-use==1.4.5",
     "fetch-use==0.4.0",
-    "pillow==12.3.0",
+    "pillow==13.0.0",
     "websockets==15.0.1",
 ]
+
+[project.optional-dependencies]
+mcp = ["mcp==2.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/Abhishekchhetri020/browser-harness"
@@ -41,9 +44,11 @@ Issues = "https://github.com/Abhishekchhetri020/browser-harness/issues"
 
 [project.scripts]
 browser-harness = "browser_harness.run:main"
+browser-harness-mcp = "browser_harness.mcp_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+py-modules = ["mcp_server"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

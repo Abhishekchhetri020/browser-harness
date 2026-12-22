@@ -118,3 +118,9 @@ Only applies when `BH_DOMAIN_SKILLS=1`. Otherwise ignore — `agent-workspace/do
 When enabled, search `agent-workspace/domain-skills/<host>/` before inventing an approach. `goto_url` returns up to 10 skill filenames for the navigated host.
 
 If you learn anything non-obvious — a private API, stable selector, framework quirk, URL pattern, hidden wait, or site-specific trap — open a PR to `agent-workspace/domain-skills/<site>/`. Capture the durable shape of the site (the map, not the diary). Don't write pixel coordinates (break on layout), task narration, or secrets — the directory is public.
+
+## Multi-agent shared Chrome & tab ownership (v0.1.16)
+- Multiple agents share one local Chrome through one daemon (one Allow prompt per Chrome run). Parallel agents and sub-agents prefix commands with `BH_OWNER=<name>`; `list_tabs()` shows each tab's `owner` (`"you"`, `None`, or `"taken"`).
+- `mark_tab(tab, "deliverable")` / `mark_tab(tab, "handoff")` flags tabs to keep; `release_tabs()` closes unmarked tabs you opened and returns taken tabs when done.
+- `list_browsers()` shows running daemons; `use_browser(name)` switches for the rest of one call only, so use `BU_NAME=<name>` for later calls.
+- `BH_TAB_MARKER=0` leaves tab titles unchanged; `BH_CDP_DENY=tokens` fail-closed blocks token/cookie exfiltration CDP calls.
